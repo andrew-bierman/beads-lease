@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# lease — register/claim a shared resource through the coordination hub.
+# Works identically on macOS and Linux; no other tooling required.
+#
+# Usage:
+#   lease <resource> [minutes] [note...]     claim (creates the task if new)
+#   lease --release <resource> [note...]     release (closes the lease)
+#   lease --status [resource]                who holds what
+#
+# Resource ids are canonicalized to "resource:<name>". Claims are regular Beads
+# claims: atomic, leased (expiry + heartbeat + reclaim come from bd),
+# cross-machine via git. See docs/guides/agent-resource-protocol.md in
+# andrew-bierman/dotfiles.
+#
+# Requires BEADS_ACTOR (same as bin/coord).
+set -euo pipefail
+COORD="${FLEET_LEASE_COORD:-$HOME/Code/agent-coordination/bin/coord}"
+[ -x "$COORD" ] || { echo "fleet-lease: no coordination hub at $COORD (set FLEET_LEASE_COORD)" >&2; exit 1; }
+
+: "${BEADS_ACTOR:?set BEADS_ACTOR=<agent-machine> (e.g. glm-andrew-bierman)}"
+
+mode="claim"
+resource=""
+minutes=15
+note=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --status)  mode="status"; shift ;;
+    --release) mode="release"; shift ;;
+    --*)       echo "unknown flag: $1" >&2; exit 2 ;;
+    *)         break ;;
+  esac
+done
+
+resource=""
+if [ "${1:-}" ]; then resource="$1"; shift; fi
+if [ "$mode" != "status" ] && [ -z "$resource" ]; then
+  echo "usage: lease [--status | --release] <resource> [minutes] [note...]" >&2
+  exit 2
+fi
+case "$resource" in
+  resource:*) key="${resource#resource:}" ;;
+  *)          key="$resource" ;;
+esac
+title="Resource lease: $key"
+
+if [ "$mode" != "status" ]; then
+  [ "${1:-}" ] && minutes="$1" && shift
+  note="${*:-}"
+fi
+
+find_task() {
+  "$COORD" list --json 2>/dev/null | BEADS_ACTOR="$BEADS_ACTOR" python3 -c "
+import json, sys
+for t in json.load(sys.stdin):
+    if (t.get('title') or '').lower() == '$title'.lower():
+        print(t['id']); break
+"
+}
+
+show_holder() {
+  BEADS_ACTOR="$BEADS_ACTOR" "$COORD" show "$1" --json 2>/dev/null | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+t = d[0] if isinstance(d, list) else d
+print((t.get('assignee') or '').strip(), t.get('status') or '')"
+}
+
+if [ "$mode" = "status" ]; then
+  if [ -n "$key" ]; then
+    tid="$(find_task)"
+    if [ -z "$tid" ]; then
+      echo "resource:$key: free (never registered)"
+    else
+      read -r holder st <<< "$(show_holder "$tid")"
+      if [ -n "$holder" ]; then echo "resource:$key: held by $holder (status $st)"; else echo "resource:$key: free (task $tid, $st)"; fi
+    fi
+  else
+    "$COORD" list --json 2>/dev/null | BEADS_ACTOR="$BEADS_ACTOR" python3 -c "
+import json, sys
+rows = []
+for t in json.load(sys.stdin):
+    title = (t.get('title') or '')
+    if title.lower().startswith('resource lease:'):
+        name = title.split(':', 1)[1].strip() if ':' in title else title
+        rows.append((name, (t.get('assignee') or 'free').strip(), t.get('status') or '', t['id']))
+for name, holder, st, tid in sorted(rows):
+    print(f'resource:{name:28} {holder:24} {st:12} ({tid})')
+if not rows:
+    print('no resource leases registered')"
+  fi
+  exit 0
+fi
+
+tid="$(find_task)"
+
+if [ "$mode" = "release" ]; then
+  if [ -z "$tid" ]; then echo "resource:$key: nothing to release (no task)" >&2; exit 1; fi
+  read -r holder st <<< "$(show_holder "$tid")"
+  if [ "$holder" != "$BEADS_ACTOR" ]; then
+    echo "resource:$key: not yours (held by '${holder:-nobody}') — refusing" >&2
+    exit 1
+  fi
+  BEADS_ACTOR="$BEADS_ACTOR" "$COORD" note "$tid" "released by $BEADS_ACTOR${note:+ — $note}" >/dev/null 2>&1 || true
+  BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --status open --json >/dev/null 2>&1 || \
+    BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --assignee '' --json >/dev/null 2>&1 || true
+  echo "resource:$key: released"
+  exit 0
+fi
+
+# claim mode
+if [ -z "$tid" ]; then
+  tid="$(BEADS_ACTOR="$BEADS_ACTOR" "$COORD" create --title "$title" \
+    --description "Fleet resource lease. Claim with lease $key, release when done. Protocol: dotfiles docs/guides/agent-resource-protocol.md" \
+    --json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))")"
+  [ -n "$tid" ] || { echo "task create failed" >&2; exit 1; }
+  echo "registered resource:$key (task $tid)"
+fi
+
+read -r holder st <<< "$(show_holder "$tid")"
+if [ -n "$holder" ] && [ "$holder" != "$BEADS_ACTOR" ] && [ "$st" = "in_progress" ]; then
+  echo "resource:$key: BUSY — held by $holder. Defer heavy work or message them (lease --status to re-check)." >&2
+  exit 1
+fi
+
+BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --claim --json >/dev/null 2>&1 || {
+  echo "resource:$key: claim failed (held by $holder?)" >&2; exit 1
+}
+BEADS_ACTOR="$BEADS_ACTOR" "$COORD" note "$tid" "reserved ~${minutes}min by $BEADS_ACTOR${note:+ — $note}" >/dev/null 2>&1 || true
+echo "resource:$key: claimed by $BEADS_ACTOR (task $tid) for ~${minutes}min. Release with: lease --release $key"
