@@ -24,6 +24,12 @@ resource=""
 minutes=15
 note=""
 
+# `run` must be detected before the generic parser eats it as a resource name.
+if [ "${1:-}" = "run" ]; then
+  mode="run"
+  shift
+fi
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --status)  mode="status"; shift ;;
@@ -107,6 +113,43 @@ if [ "$mode" = "release" ]; then
     BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --assignee '' --json >/dev/null 2>&1 || true
   echo "resource:$key: released"
   exit 0
+fi
+
+# run mode: claim -> exec -> release (exit code forwarded)
+if [ "$mode" = "run" ]; then
+  resource="$1"; shift
+  case "$resource" in resource:*) key="${resource#resource:}";; *) key="$resource";; esac
+  if [ "${1:-}" = "-t" ]; then minutes="$2"; shift 2; fi
+  [ "${1:-}" ] && [[ "$1" =~ ^[0-9]+$ ]] && { minutes="$1"; shift; }
+  [ "${1:-}" = "--" ] && shift
+  [ $# -gt 0 ] || { echo "lease run: no command after --" >&2; exit 2; }
+  title="Resource lease: $key"
+  tid="$("$COORD" list --json 2>/dev/null | BEADS_ACTOR="$BEADS_ACTOR" python3 -c "
+import json, sys
+for t in json.load(sys.stdin):
+    if (t.get('title') or '').lower() == '$title'.lower():
+        print(t['id']); break
+")"
+  if [ -z "$tid" ]; then
+    tid="$(BEADS_ACTOR="$BEADS_ACTOR" "$COORD" create --title "$title" --description "Fleet resource lease (bin/lease run)" --json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))")"
+    [ -n "$tid" ] || { echo "lease run: task create failed" >&2; exit 1; }
+  fi
+  holder="$(BEADS_ACTOR="$BEADS_ACTOR" "$COORD" show "$tid" --json 2>/dev/null | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+t = d[0] if isinstance(d, list) else d
+print((t.get('assignee') or '').strip())")"
+  if [ -n "$holder" ] && [ "$holder" != "$BEADS_ACTOR" ]; then
+    echo "lease run: resource:$key BUSY — held by $holder; command not run" >&2
+    exit 1
+  fi
+  BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --claim --json >/dev/null 2>&1 || { echo "lease run: claim failed" >&2; exit 1; }
+  trap 'BEADS_ACTOR="$BEADS_ACTOR" "$COORD" update "$tid" --status open >/dev/null 2>&1 || true' EXIT
+  echo "lease run: resource:$key held by $BEADS_ACTOR until command exits"
+  "$@"
+  code=$?
+  echo "lease run: command exited $code; resource:$key released"
+  exit $code
 fi
 
 # claim mode
