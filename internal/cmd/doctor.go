@@ -13,8 +13,8 @@ import (
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 )
 
-// apiVersion versions the --json surface (version, doctor, list envelope).
-// Bump only for breaking changes.
+// apiVersion versions the --json surface (version, doctor, list/status, and
+// write verb envelopes). Bump only for breaking changes.
 const apiVersion = 1
 
 // Check is one doctor result; the JSON shape is fixed by abacus's tool contract.

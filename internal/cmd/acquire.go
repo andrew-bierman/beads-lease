@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -15,6 +16,7 @@ var (
 	acquireTTL      string
 	acquireWait     string
 	acquireNote     string
+	acquireDryRun   bool
 )
 
 var acquireCmd = &cobra.Command{
@@ -24,7 +26,11 @@ var acquireCmd = &cobra.Command{
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		currentOp = "acquire"
+		currentDryRun = acquireDryRun
 		res, ttlRaw, note := parseCompatArgs(args, acquireResource, acquireTTL, acquireNote)
+		if strings.TrimSpace(res) == "" {
+			return cliutil.Usagef("resource name is required")
+		}
 		ttl, err := cliutil.ParseTTL(ttlRaw)
 		if err != nil {
 			return err
@@ -39,6 +45,33 @@ var acquireCmd = &cobra.Command{
 		}
 		r := lease.Normalize(res)
 		currentRes = r.ID()
+		ttlHuman := cliutil.Human(ttl)
+		trimmedNote := strings.TrimSpace(note)
+		if acquireDryRun {
+			t, found, err := lease.AcquireDryRun(c, r)
+			if err != nil {
+				return err
+			}
+			env := &cliutil.Envelope{
+				DryRun:    true,
+				Operation: "acquire",
+				Resource:  r.ID(),
+				Holder:    hub.Actor(),
+				TTL:       ttlHuman,
+				Note:      trimmedNote,
+				ExpiresAt: t.LeaseExpires(),
+				Found:     &found,
+				TaskID:    t.ID,
+			}
+			noteText := ""
+			if trimmedNote != "" {
+				noteText = " — " + trimmedNote
+			}
+			text := fmt.Sprintf("dry-run: resource:%s: would claim for %s (~%s%s)",
+				r.Key, hub.Actor(), ttlHuman, noteText)
+			cliutil.Emit(env, jsonOut, text)
+			return nil
+		}
 		t, err := lease.Acquire(c, r, ttl, note, wait)
 		if err != nil {
 			return err
@@ -47,6 +80,8 @@ var acquireCmd = &cobra.Command{
 			Operation: "acquire",
 			Resource:  r.ID(),
 			Holder:    hub.Actor(),
+			TTL:       ttlHuman,
+			Note:      trimmedNote,
 			ExpiresAt: t.LeaseExpires(),
 			TaskID:    t.ID,
 		}
@@ -62,4 +97,5 @@ func init() {
 	acquireCmd.Flags().StringVarP(&acquireTTL, "ttl", "t", "", "advisory hold time (default: config defaultTTL)")
 	acquireCmd.Flags().StringVarP(&acquireWait, "wait", "w", "0s", "wait up to this for a busy resource (e.g. 2m)")
 	acquireCmd.Flags().StringVarP(&acquireNote, "note", "m", "", "why you hold it")
+	acquireCmd.Flags().BoolVar(&acquireDryRun, "dry-run", false, "preview the acquire without modifying the hub")
 }

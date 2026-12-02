@@ -71,11 +71,14 @@ type LeaseRow struct {
 type Envelope struct {
 	SchemaVersion int        `json:"schemaVersion"`
 	OK            bool       `json:"ok"`
+	DryRun        bool       `json:"dryRun,omitempty"`
 	Operation     string     `json:"operation,omitempty"`
 	Resource      string     `json:"resource,omitempty"`
 	Error         *ErrBody   `json:"error,omitempty"`
 	Holder        string     `json:"holder,omitempty"`
 	State         string     `json:"state,omitempty"`
+	TTL           string     `json:"ttl,omitempty"`
+	Note          string     `json:"note,omitempty"`
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
 	Found         *bool      `json:"found,omitempty"`
 	TaskID        string     `json:"task,omitempty"`

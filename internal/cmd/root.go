@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	jsonOut    bool
-	currentOp  string
-	currentRes string
+	jsonOut       bool
+	currentOp     string
+	currentRes    string
+	currentDryRun bool
 )
 
 // version is stamped at build time (-ldflags -X); keep as var, not const.
@@ -79,7 +80,11 @@ func Execute(args []string) int {
 		}
 	}
 	root := NewRootCmd(cfg, invokedAs)
+	resetCommandVars()
 	root.SetArgs(args) // cobra defaults to os.Args[1:], ignoring the translation above
+	currentOp = ""
+	currentRes = ""
+	currentDryRun = false
 	err := root.Execute()
 	if err == nil {
 		return cliutil.ExitOK
@@ -89,10 +94,24 @@ func Execute(args []string) int {
 		if e.Reason == "child-exit" {
 			return e.Code
 		}
-		return cliutil.Fail(&cliutil.Envelope{Operation: currentOp, Resource: currentRes}, jsonOut, e)
+		return cliutil.Fail(&cliutil.Envelope{Operation: currentOp, Resource: currentRes, DryRun: currentDryRun}, jsonOut, e)
 	}
 	fmt.Fprintf(os.Stderr, "%s: %v\n", cfg.Name, err)
 	return cliutil.ExitUsage
+}
+
+func resetCommandVars() {
+	jsonOut = false
+	acquireResource = ""
+	acquireTTL = ""
+	acquireWait = "0s"
+	acquireNote = ""
+	acquireDryRun = false
+	releaseResource = ""
+	releaseReason = ""
+	releaseDryRun = false
+	hbResource = ""
+	hbDryRun = false
 }
 
 func isKnown(s string) bool {
