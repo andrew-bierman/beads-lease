@@ -35,9 +35,12 @@ installations can continue using their installed Beadle binary until upgraded.
 export BEADS_ACTOR=glm-andrew-bierman        # your identity, same as the hub
 
 beads-lease acquire cpu-quiet-window -t 15m -m "exp-001 measurement"
+beads-lease acquire cpu-quiet-window -t 15m -m "exp-001" --dry-run --json
 beads-lease status cpu-quiet-window               # held by you (expires in 12m)
 beads-lease heartbeat cpu-quiet-window            # push the expiry forward
+beads-lease heartbeat cpu-quiet-window --dry-run  # preview without hub write
 beads-lease release cpu-quiet-window -m done
+beads-lease release cpu-quiet-window --dry-run    # preview release check
 
 # Guarded command: claim, run, heartbeat while it lives, release on exit —
 # whatever the outcome. A busy resource fails the run without starting it.
@@ -124,11 +127,20 @@ report); warnings and skips exit `0`.
 beads-lease follows the Beads-family tool contract (abacus `docs/tool-contract.md`)
 so umbrella tools can compose it without parsing prose:
 
-- `beads-lease version --json` prints `{"name","version","api_version"}`.
-  `api_version` is an integer, currently `1` (same as the `--json list`
-  envelope's `schemaVersion`); it is bumped only for breaking changes to the
-  `--json` surfaces. The plain `version` line is unchanged.
-- `beads-lease doctor [--json]` prints an array of
+- **Versioning (`api_version`):** `beads-lease version --json` prints
+  `{"name","version","api_version"}`. `api_version` is an integer, currently
+  `1` (same as `schemaVersion` in every `--json` envelope). Both read surfaces
+  (`version`, `doctor`, `list`, `status`) and write envelopes (`acquire`,
+  `release`, `heartbeat`, including `--dry-run`) are covered by `api_version`;
+  any breaking schema change bumps `api_version`.
+- **Hub and identity selection:**
+  - Set `BEADS_LEASE_COORD` (legacy `FLEET_LEASE_COORD` / `BEADLE_COORD` also
+    supported) to select the hub `coord` wrapper for an isolated run
+    (default: `~/Code/agent-coordination/bin/coord`).
+  - Acting identity is always read from `BEADS_ACTOR` (never cached or
+    inferred). A human UI or confirm-before-write client must set its own
+    distinct `BEADS_ACTOR` and **must never reuse a fleet agent's identity**.
+- **Diagnostic surface:** `beads-lease doctor [--json]` prints an array of
   `{"name","status","detail","fix"?}` with `status` one of `ok`, `warn`,
   `fail`, `skip`. Checks: `actor` (identity env var set), `config` (file
   parses; a broken one is a `warn` since defaults apply), `coord` (wrapper
@@ -136,6 +148,33 @@ so umbrella tools can compose it without parsing prose:
   when the actor or wrapper check failed). Doctor is strictly read-only: the
   only hub call is `coord list --json` — never claim, release, heartbeat,
   create, update or sync.
+- **Write verb `--json` envelopes (`acquire`, `release`, `heartbeat`):**
+  Every write verb prints a single JSON object (`schemaVersion: 1`, `ok: bool`,
+  `operation`, `resource`, optional `dryRun: true` when `--dry-run` is passed):
+  - Success (`ok: true`, exit `0`):
+    - `acquire`: `schemaVersion`, `ok`, `operation` (`"acquire"`), `resource`,
+      `holder`, `ttl`, optional `note`, optional `expiresAt` (RFC 3339),
+      optional `task` (hub task ID), optional `found` (`--dry-run`), optional
+      `dryRun` (`true` on `--dry-run`).
+    - `heartbeat`: `schemaVersion`, `ok`, `operation` (`"heartbeat"`),
+      `resource`, `holder`, optional `expiresAt`, optional `task`, optional
+      `dryRun` (`true` on `--dry-run`).
+    - `release`: `schemaVersion`, `ok`, `operation` (`"release"`), `resource`,
+      optional `holder`, optional `note` (when reason supplied), optional
+      `task` (`--dry-run`), optional `dryRun` (`true` on `--dry-run`).
+  - Failure (`ok: false`): adds `"error": {"reason","exitCode","message","details"?}`:
+    - `acquire`: `0` acquired / dry-run clear; `2` `already-claimed` (held by
+      another actor); `64` invalid input (`resource`/`--ttl`/`--wait` or missing
+      `BEADS_ACTOR`); `1` hub failure (`hub-failure`); `130` interrupted.
+    - `release`: `0` released / dry-run owned; `2` `not-claim-holder`
+      (unregistered or held by another actor); `64` invalid input or missing
+      `BEADS_ACTOR`; `1` hub failure; `130` interrupted.
+    - `heartbeat`: `0` refreshed / dry-run active claim owned; `2`
+      `not-claim-holder` (unregistered or held by another actor); `64` invalid
+      input or missing `BEADS_ACTOR`; `1` `claim-lost` or `hub-failure`; `130`
+      interrupted.
+  - `--dry-run` performs **only read-only hub calls (`list --json`)** and never
+    creates, claims, notes, heartbeats, reopens, or syncs.
 
 ## What was copied from worklease — and what wasn't
 

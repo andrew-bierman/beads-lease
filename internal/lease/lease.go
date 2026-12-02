@@ -110,37 +110,77 @@ func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Dur
 	}
 }
 
-// Release ends the caller's own claim; anyone else's is refused.
-func Release(c *hub.Client, r Ref, reason string) error {
+// AcquireDryRun validates whether the caller could acquire r using only
+// read-only hub lookups (list --json). It returns the existing registry task
+// when registered (zero value when unregistered) without creating, claiming,
+// noting, or polling.
+func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
+	actor := hub.Actor()
 	t, found, err := c.FindByTitle(r.Title())
 	if err != nil {
-		return err
+		return hub.Task{}, false, err
+	}
+	if found && Held(t) && Holder(t) != actor {
+		return hub.Task{}, true, cliutil.Contention(
+			"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
+			r.Key, Holder(t), ExpirySuffix(t), r.Key)
+	}
+	return t, found, nil
+}
+
+func requireOwnedClaim(c *hub.Client, r Ref, unregisteredDetail string) (hub.Task, error) {
+	t, found, err := c.FindByTitle(r.Title())
+	if err != nil {
+		return hub.Task{}, err
 	}
 	if !found {
-		return cliutil.NotYours("resource:%s: nothing to release (never registered)", r.Key)
+		return hub.Task{}, cliutil.NotYours("resource:%s: %s", r.Key, unregisteredDetail)
 	}
 	h := Holder(t)
 	if h != hub.Actor() {
-		return cliutil.NotYours("resource:%s: not yours (held by '%s') — refusing",
+		return hub.Task{}, cliutil.NotYours("resource:%s: not yours (held by '%s') — refusing",
 			r.Key, orNobody(h))
+	}
+	return t, nil
+}
+
+// ReleaseDryRun verifies that r is registered and held by the caller without
+// mutating the hub task.
+func ReleaseDryRun(c *hub.Client, r Ref) (hub.Task, error) {
+	return requireOwnedClaim(c, r, "nothing to release (never registered)")
+}
+
+// Release ends the caller's own claim; anyone else's is refused.
+func Release(c *hub.Client, r Ref, reason string) error {
+	t, err := requireOwnedClaim(c, r, "nothing to release (never registered)")
+	if err != nil {
+		return err
 	}
 	c.Note(t.ID, fmt.Sprintf("released by %s%s", hub.Actor(), noteSuffix(reason)))
 	c.Reopen(t.ID)
 	return nil
 }
 
-// Heartbeat renews the caller's own lease.
-func Heartbeat(c *hub.Client, r Ref) (hub.Task, error) {
-	t, found, err := c.FindByTitle(r.Title())
+// HeartbeatDryRun verifies that r is registered and actively held by the caller
+// without renewing the lease or mutating the hub.
+func HeartbeatDryRun(c *hub.Client, r Ref) (hub.Task, error) {
+	t, err := requireOwnedClaim(c, r, "never registered")
 	if err != nil {
 		return hub.Task{}, err
 	}
-	if !found {
-		return hub.Task{}, cliutil.NotYours("resource:%s: never registered", r.Key)
+	if !Held(t) {
+		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
+			"resource:%s: lease is not active (status %s)", r.Key, orNobody(t.Status)),
+			"claim-lost")
 	}
-	if h := Holder(t); h != hub.Actor() {
-		return hub.Task{}, cliutil.NotYours("resource:%s: not yours (held by '%s') — refusing",
-			r.Key, orNobody(h))
+	return t, nil
+}
+
+// Heartbeat renews the caller's own lease.
+func Heartbeat(c *hub.Client, r Ref) (hub.Task, error) {
+	t, err := requireOwnedClaim(c, r, "never registered")
+	if err != nil {
+		return hub.Task{}, err
 	}
 	if err := c.Heartbeat(t.ID); err != nil {
 		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
