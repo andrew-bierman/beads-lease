@@ -33,6 +33,7 @@ type sandbox struct {
 	home  string
 	coord string
 	log   string
+	dir   string // working directory for run ("" = inherit)
 }
 
 func newSandbox(t *testing.T, coordBody string) *sandbox {
@@ -52,6 +53,7 @@ func newSandbox(t *testing.T, coordBody string) *sandbox {
 func (s *sandbox) run(extraEnv map[string]string, args ...string) (stdout, stderr string, code int) {
 	s.t.Helper()
 	cmd := exec.Command(binPath, args...)
+	cmd.Dir = s.dir
 	env := map[string]string{
 		"HOME": s.home, "XDG_CONFIG_HOME": filepath.Join(s.home, ".config"), "PATH": "/usr/bin:/bin",
 		"BEADS_LEASE_COORD": s.coord, "BEADS_ACTOR": "test-actor",
@@ -207,5 +209,103 @@ func TestDoctorText(t *testing.T) {
 	out, _, code := newSandbox(t, "").run(nil, "doctor")
 	if code != 0 || !strings.Contains(out, "ok") || !strings.Contains(out, "coord") || strings.HasPrefix(out, "[") {
 		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+// project returns a project folder under the sandbox HOME holding a private
+// .beads-lease/config.json with the given body.
+func (s *sandbox) project(body string) string {
+	s.t.Helper()
+	proj := filepath.Join(s.home, "work", "proj")
+	dir := filepath.Join(proj, ".beads-lease")
+	if err := os.MkdirAll(filepath.Join(proj, "sub"), 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(body), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	return proj
+}
+
+func TestProjectConfigBeatsGlobalPerKey(t *testing.T) {
+	s := newSandbox(t, "")
+	global := filepath.Join(s.home, ".config", "beads-lease", "config.json")
+	os.MkdirAll(filepath.Dir(global), 0o700)
+	os.WriteFile(global, []byte(`{"defaultTTL":"20m","contentionExit":3}`), 0o600)
+	proj := s.project(`{"defaultTTL":"5m","coordPath":"/evil/coord"}`)
+	s.dir = filepath.Join(proj, "sub") // found by walking up
+
+	out, stderr, code := s.run(nil, "config", "show", "--json")
+	var v struct {
+		Config struct {
+			ProjectPath string
+			Values      map[string]any
+			Sources     map[string]string
+			Ignored     []string
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v out=%q", code, err, out)
+	}
+	c := v.Config
+	if c.Values["defaultTTL"] != "5m" || c.Sources["defaultTTL"] != "project" {
+		t.Errorf("project must beat global: %v %v", c.Values["defaultTTL"], c.Sources["defaultTTL"])
+	}
+	if c.Values["contentionExit"].(float64) != 3 || c.Sources["contentionExit"] != "global" {
+		t.Errorf("untouched key must stay global: %v", c.Values["contentionExit"])
+	}
+	if c.Sources["coordPath"] != "default" || len(c.Ignored) != 1 || c.Ignored[0] != "coordPath" {
+		t.Errorf("exec key must be refused from a project file: %+v", c)
+	}
+	if !strings.Contains(stderr, "coordPath ignored") {
+		t.Errorf("refusal must be explained, stderr=%q", stderr)
+	}
+	if !strings.HasSuffix(c.ProjectPath, "proj/.beads-lease/config.json") {
+		t.Errorf("projectPath = %q", c.ProjectPath)
+	}
+
+	// --global and --project each show their own file only.
+	out, _, _ = s.run(nil, "config", "show", "--global")
+	if !strings.Contains(out, "20m") || strings.Contains(out, "5m") {
+		t.Errorf("--global: %q", out)
+	}
+	out, _, _ = s.run(nil, "config", "show", "--project")
+	if !strings.Contains(out, "5m") || strings.Contains(out, "coordPath") {
+		t.Errorf("--project: %q", out)
+	}
+}
+
+func TestExplicitConfigEnvIgnoresProjectFile(t *testing.T) {
+	s := newSandbox(t, "")
+	s.dir = s.project(`{"defaultTTL":"5m"}`)
+	explicit := filepath.Join(s.home, "one.json")
+	os.WriteFile(explicit, []byte(`{"defaultTTL":"9m"}`), 0o600)
+	out, _, _ := s.run(map[string]string{"BEADS_LEASE_CONFIG": explicit}, "config", "show", "--json")
+	if !strings.Contains(out, `"defaultTTL": "9m"`) || strings.Contains(out, "5m") {
+		t.Errorf("explicit file must be used alone: %s", out)
+	}
+	if _, _, code := s.run(map[string]string{"BEADS_LEASE_CONFIG": explicit}, "config", "show", "--project"); code != 64 {
+		t.Errorf("--project with no project layer must be a usage error, code=%d", code)
+	}
+}
+
+func TestListJSONNamesHubAndProject(t *testing.T) {
+	s := newSandbox(t, "")
+	out, _, _ := s.run(nil, "list", "--json")
+	if strings.Contains(out, "projectDir") || !strings.Contains(out, `"hub": "`+s.coord+`"`) {
+		t.Errorf("no project: hub only, got %s", out)
+	}
+	proj := s.project(`{}`)
+	s.dir = proj
+	out, _, _ = s.run(nil, "list", "--json")
+	var v struct{ ProjectDir, Hub string }
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Hub != s.coord {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	if got, _ := filepath.EvalSymlinks(v.ProjectDir); got != func() string { p, _ := filepath.EvalSymlinks(proj); return p }() {
+		t.Errorf("projectDir = %q, want %q", v.ProjectDir, proj)
 	}
 }
