@@ -157,17 +157,12 @@ so umbrella tools can compose it without parsing prose:
 
 - **Versioning (`api_version`):** `beads-lease version --json` prints
   `{"name","version","api_version"}`. `api_version` is an integer, currently
-  `1` (same as `schemaVersion` in every `--json` envelope). Both read surfaces
-  (`version`, `doctor`, `list`, `status`) and write envelopes (`acquire`,
-  `release`, `heartbeat`, including `--dry-run`) are covered by `api_version`;
-  any breaking schema change bumps `api_version`.
-- **Hub and identity selection:**
-  - Set `BEADS_LEASE_COORD` (legacy `FLEET_LEASE_COORD` / `BEADLE_COORD` also
-    supported) to select the hub `coord` wrapper for an isolated run
-    (default: `~/Code/agent-coordination/bin/coord`).
-  - Acting identity is always read from `BEADS_ACTOR` (never cached or
-    inferred). A human UI or confirm-before-write client must set its own
-    distinct `BEADS_ACTOR` and **must never reuse a fleet agent's identity**.
+  `1` (matching `schemaVersion: 1` in every `--json` envelope). `api_version`
+  governs the `--json` write envelopes for `acquire`, `release`, and
+  `heartbeat` (including `--dry-run`) as well as `version`, `doctor`, `list`,
+  and `status`; any breaking change to their fields, `ok`/`error` shapes, or
+  exit-code contract requires bumping `api_version`. The plain `version` line
+  is unchanged.
 - **Diagnostic surface:** `beads-lease doctor [--json]` prints an array of
   `{"name","status","detail","fix"?}` with `status` one of `ok`, `warn`,
   `fail`, `skip`. Checks: `actor` (identity env var set), `config` (file
@@ -176,33 +171,95 @@ so umbrella tools can compose it without parsing prose:
   when the actor or wrapper check failed). Doctor is strictly read-only: the
   only hub call is `coord list --json` — never claim, release, heartbeat,
   create, update or sync.
-- **Write verb `--json` envelopes (`acquire`, `release`, `heartbeat`):**
-  Every write verb prints a single JSON object (`schemaVersion: 1`, `ok: bool`,
-  `operation`, `resource`, optional `dryRun: true` when `--dry-run` is passed):
-  - Success (`ok: true`, exit `0`):
-    - `acquire`: `schemaVersion`, `ok`, `operation` (`"acquire"`), `resource`,
-      `holder`, `ttl`, optional `note`, optional `expiresAt` (RFC 3339),
-      optional `task` (hub task ID), optional `found` (`--dry-run`), optional
-      `dryRun` (`true` on `--dry-run`).
-    - `heartbeat`: `schemaVersion`, `ok`, `operation` (`"heartbeat"`),
-      `resource`, `holder`, optional `expiresAt`, optional `task`, optional
-      `dryRun` (`true` on `--dry-run`).
-    - `release`: `schemaVersion`, `ok`, `operation` (`"release"`), `resource`,
-      optional `holder`, optional `note` (when reason supplied), optional
-      `task` (`--dry-run`), optional `dryRun` (`true` on `--dry-run`).
-  - Failure (`ok: false`): adds `"error": {"reason","exitCode","message","details"?}`:
-    - `acquire`: `0` acquired / dry-run clear; `2` `already-claimed` (held by
-      another actor); `64` invalid input (`resource`/`--ttl`/`--wait` or missing
-      `BEADS_ACTOR`); `1` hub failure (`hub-failure`); `130` interrupted.
-    - `release`: `0` released / dry-run owned; `2` `not-claim-holder`
-      (unregistered or held by another actor); `64` invalid input or missing
-      `BEADS_ACTOR`; `1` hub failure; `130` interrupted.
-    - `heartbeat`: `0` refreshed / dry-run active claim owned; `2`
-      `not-claim-holder` (unregistered or held by another actor); `64` invalid
-      input or missing `BEADS_ACTOR`; `1` `claim-lost` or `hub-failure`; `130`
-      interrupted.
-  - `--dry-run` performs **only read-only hub calls (`list --json`)** and never
-    creates, claims, notes, heartbeats, reopens, or syncs.
+
+### Write envelopes (`--json acquire`, `release`, `heartbeat`)
+
+With `--json`, `acquire`, `release`, and `heartbeat` emit a single JSON
+envelope on stdout (`cliutil.Envelope`):
+
+- **Common fields:** `schemaVersion` (integer `1`), `ok` (boolean),
+  `operation` (`"acquire"` | `"release"` | `"heartbeat"`), `resource`
+  (normalized `"resource:<name>"`; omitted if validation fails before resource
+  normalization), and optional `dryRun` (`true` when `--dry-run` is passed).
+- **Success fields (`ok: true`, exit `0`):**
+  - `acquire`: `holder` (acting identity), `ttl` (human duration, e.g. `"15m"`),
+    optional `note` (when `--note`/`-m` or positional note is provided),
+    optional `expiresAt` (RFC3339 timestamp when granted by `bd`), optional
+    `task` (hub task ID), and optional `found` (`--dry-run`).
+  - `heartbeat`: `holder` (acting identity), optional `expiresAt` (RFC3339
+    timestamp when granted by `bd`), and optional `task` (hub task ID).
+  - `release`: `holder` (acting identity), optional `note` (when
+    `--reason`/`-m` or positional reason is provided), and optional `task`
+    (`--dry-run`).
+- **Failure `error` object (`ok: false`):** `reason` (string), `exitCode`
+  (integer), `message` (string), and optional `details` (`map[string]string`,
+  omitted when empty).
+- `--dry-run` performs **only read-only hub calls (`list --json`)** and never
+  creates, claims, notes, heartbeats, reopens, or syncs.
+
+Success (`acquire`) example:
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "operation": "acquire",
+  "resource": "resource:cpu-quiet-window",
+  "holder": "glm-andrew-bierman",
+  "ttl": "15m",
+  "expiresAt": "2026-12-06T16:57:00Z",
+  "task": "bl-123"
+}
+```
+
+Success (`release`) example:
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "operation": "release",
+  "resource": "resource:cpu-quiet-window",
+  "holder": "glm-andrew-bierman"
+}
+```
+
+Failure (`acquire` contention) example:
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "operation": "acquire",
+  "resource": "resource:cpu-quiet-window",
+  "error": {
+    "reason": "already-claimed",
+    "exitCode": 2,
+    "message": "resource:cpu-quiet-window: already-claimed by other-agent (expires in 12m) — defer heavy work or message them (beads-lease status cpu-quiet-window re-checks)"
+  }
+}
+```
+
+### Per-verb exit codes and error reasons
+
+| Exit code | Constant | `error.reason` & verb behavior |
+| --- | --- | --- |
+| `0` | `ExitOK` | Operation succeeded (`ok: true`) on `acquire`, `release`, or `heartbeat` (or `--dry-run` check passed). |
+| `1` | `ExitInternal` | `hub-failure` (`coord` wrapper failed), `internal` (parse/internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
+| `2` | `ExitContention` | `already-claimed` on `acquire` when held by another actor; `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor (configurable via `contentionExit`, default `2`). |
+| `64` | `ExitUsage` | `invalid-argument`: `*cliutil.E` errors (e.g., missing `BEADS_ACTOR`, missing resource name, invalid `--ttl` or `--wait`) emit the JSON `error` envelope on stdout and exit `64`; Cobra flag/argument parse errors print to stderr and exit `64` without a JSON envelope. |
+| `130` | `ExitInterrupt` | Interrupted (`SIGINT`/`SIGTERM`). |
+
+### Isolated hub and identity selection
+
+- **Hub selection (`BEADS_LEASE_COORD`):** Point to an isolated `coord`
+  wrapper via `BEADS_LEASE_COORD`. Resolution precedence:
+  `BEADS_LEASE_COORD` > `BEADLE_COORD` > `FLEET_LEASE_COORD` > config
+  `coordPath` > `~/Code/agent-coordination/bin/coord`.
+- **Identity selection (`BEADS_ACTOR`):** Set `BEADS_ACTOR` (always required
+  for hub operations, never cached or inferred; configured via `actorEnv` with
+  `BEADS_ACTOR` fallback). Human clients and isolated callers must use their own
+  distinct identity and **never reuse a fleet agent's identity**.
 
 ## What was copied from worklease — and what wasn't
 
