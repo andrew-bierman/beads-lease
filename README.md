@@ -109,6 +109,34 @@ that win: `BEADS_LEASE_COORD`/`FLEET_LEASE_COORD` and `BEADS_ACTOR`. See
 `config.example.json`. An invalid config file warns and falls back to
 defaults — a broken config never breaks the tool.
 
+### Project and user level
+
+Two levels, project wins **per key**: built-in defaults, then the user file
+above, then an optional project file `.beads-lease/config.json` found at or
+above the working directory (never at or above `$HOME`; outside `$HOME` only
+the working directory itself). The project file must be a regular file you own
+and nobody else can write; otherwise it is refused with a warning.
+
+A project file may set `name`, `tagline`, `resourcePrefix`, `titlePrefix`,
+`defaultTTL`, `contentionExit`, `legacySurface`, `protocolDoc`. It may **not**
+set `coordPath`, `actorEnv`, `lowPriorityLinux` or `lowPriorityDarwin`: those
+choose what runs or who claims, so a cloned repository must not be able to set
+them. They are ignored with a warning. Environment overrides
+(`BEADS_LEASE_COORD`, `BEADS_ACTOR`, ...) still win over both files.
+`BEADS_LEASE_CONFIG` names one file that is used alone, with no project layer.
+
+```sh
+beads-lease config path                 # both file paths
+beads-lease config show [--json]        # effective values and the level that set each
+beads-lease config show --global        # only the user file
+beads-lease config show --project       # only the project file
+```
+
+`list --json` / `status --json` envelopes carry `hub` (the coord wrapper that
+answered) and, inside a project, `projectDir`. Leases belong to the hub, which
+is shared by every project on the machine, so `list` is already the
+machine-wide view and rows carry no project of their own.
+
 ## Exit codes
 
 | Code | Meaning |

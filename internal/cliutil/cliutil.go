@@ -67,23 +67,40 @@ type LeaseRow struct {
 	TaskID    string     `json:"task,omitempty"`
 }
 
+// ConfigInfo is the `config path|show --json` payload.
+type ConfigInfo struct {
+	GlobalPath  string            `json:"globalPath"`
+	ProjectPath string            `json:"projectPath,omitempty"`
+	Explicit    bool              `json:"explicit,omitempty"` // BEADS_LEASE_CONFIG chose the file; no project layer
+	Level       string            `json:"level,omitempty"`    // effective | global | project
+	Values      map[string]any    `json:"values,omitempty"`
+	Sources     map[string]string `json:"sources,omitempty"` // key -> default|global|project
+	Ignored     []string          `json:"ignored,omitempty"` // project keys refused (user-level only)
+}
+
 // Envelope is the single JSON shape every command prints under --json.
 type Envelope struct {
-	SchemaVersion int        `json:"schemaVersion"`
-	OK            bool       `json:"ok"`
-	DryRun        bool       `json:"dryRun,omitempty"`
-	Operation     string     `json:"operation,omitempty"`
-	Resource      string     `json:"resource,omitempty"`
-	Error         *ErrBody   `json:"error,omitempty"`
-	Holder        string     `json:"holder,omitempty"`
-	State         string     `json:"state,omitempty"`
-	TTL           string     `json:"ttl,omitempty"`
-	Note          string     `json:"note,omitempty"`
-	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
-	Found         *bool      `json:"found,omitempty"`
-	TaskID        string     `json:"task,omitempty"`
-	Leases        []LeaseRow `json:"leases,omitempty"`
-	ExitCode      int        `json:"-"`
+	SchemaVersion int         `json:"schemaVersion"`
+	OK            bool        `json:"ok"`
+	DryRun        bool        `json:"dryRun,omitempty"`
+	Operation     string      `json:"operation,omitempty"`
+	Resource      string      `json:"resource,omitempty"`
+	Error         *ErrBody    `json:"error,omitempty"`
+	Holder        string      `json:"holder,omitempty"`
+	State         string      `json:"state,omitempty"`
+	TTL           string      `json:"ttl,omitempty"`
+	Note          string      `json:"note,omitempty"`
+	ExpiresAt     *time.Time  `json:"expiresAt,omitempty"`
+	Found         *bool       `json:"found,omitempty"`
+	TaskID        string      `json:"task,omitempty"`
+	Leases        []LeaseRow  `json:"leases,omitempty"`
+	Config        *ConfigInfo `json:"config,omitempty"`
+	// Hub and ProjectDir say which hub answered and which project's config
+	// was in effect (omitted when none). Leases live on the hub, not in a
+	// project, so these are per-listing, not per-lease.
+	Hub        string `json:"hub,omitempty"`
+	ProjectDir string `json:"projectDir,omitempty"`
+	ExitCode   int    `json:"-"`
 }
 
 type ErrBody struct {

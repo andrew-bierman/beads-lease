@@ -52,7 +52,7 @@ Identity and policy come from %s; naming is configurable there.`,
 		SilenceErrors: true,
 	}
 	root.PersistentFlags().BoolVarP(&jsonOut, "json", "j", false, "print one JSON envelope instead of text")
-	root.AddCommand(acquireCmd, releaseCmd, statusCmd, listCmd, heartbeatCmd, runCmd, versionCmd, doctorCmd)
+	root.AddCommand(acquireCmd, releaseCmd, statusCmd, listCmd, heartbeatCmd, runCmd, versionCmd, doctorCmd, configCmd)
 	return root
 }
 
@@ -112,12 +112,14 @@ func resetCommandVars() {
 	releaseDryRun = false
 	hbResource = ""
 	hbDryRun = false
+	cfgGlobal = false
+	cfgProject = false
 }
 
 func isKnown(s string) bool {
 	switch s {
 	case "acquire", "claim", "release", "status", "list", "ls",
-		"heartbeat", "run", "exec", "version", "doctor", "help", "completion":
+		"heartbeat", "run", "exec", "version", "doctor", "config", "help", "completion":
 		return true
 	}
 	return false
