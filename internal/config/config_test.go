@@ -117,3 +117,93 @@ func TestNewCoordEnvOverridesLegacy(t *testing.T) {
 		t.Fatalf("new env must win: %s", got)
 	}
 }
+
+func writeProject(t *testing.T, root, body string, mode os.FileMode) string {
+	t.Helper()
+	dir := filepath.Join(root, ".beads-lease")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil { // beat the umask
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestFindProjectWalksUpButStopsAtHome(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "work", "p")
+	deep := filepath.Join(proj, "a", "b")
+	os.MkdirAll(deep, 0o755)
+	want, _ := filepath.EvalSymlinks(writeProject(t, proj, `{}`, 0o600))
+	if got, err := FindProject(deep, home); err != nil || got != want {
+		t.Fatalf("walk up: %q %v", got, err)
+	}
+	// a file at home itself, or above it, is never read
+	writeProject(t, home, `{}`, 0o600)
+	other := filepath.Join(home, "elsewhere")
+	os.MkdirAll(other, 0o755)
+	if got, err := FindProject(other, home); err != nil || got != "" {
+		t.Fatalf("must stop at home: %q %v", got, err)
+	}
+	// outside home: only the start folder is checked
+	out := t.TempDir()
+	writeProject(t, out, `{}`, 0o600)
+	sub := filepath.Join(out, "sub")
+	os.MkdirAll(sub, 0o755)
+	if got, _ := FindProject(sub, home); got != "" {
+		t.Fatalf("outside home must not walk up: %q", got)
+	}
+	if got, _ := FindProject(out, home); got == "" {
+		t.Fatal("outside home still checks the start folder")
+	}
+}
+
+func TestFindProjectRefusesUnsafeFiles(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "p")
+	writeProject(t, proj, `{}`, 0o666)
+	if got, err := FindProject(proj, home); err == nil || got != "" {
+		t.Fatalf("world-writable must be refused: %q %v", got, err)
+	}
+	proj2 := filepath.Join(home, "q")
+	real := writeProject(t, filepath.Join(home, "real"), `{}`, 0o600)
+	os.MkdirAll(filepath.Join(proj2, ".beads-lease"), 0o700)
+	os.Symlink(real, filepath.Join(proj2, ".beads-lease", "config.json"))
+	if got, err := FindProject(proj2, home); err == nil || got != "" {
+		t.Fatalf("symlink must be refused: %q %v", got, err)
+	}
+}
+
+func TestResolveLayersPerKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BEADS_LEASE_CONFIG", "")
+	t.Setenv("BEADLE_CONFIG", "")
+	gp := filepath.Join(home, ".config", "beads-lease", "config.json")
+	os.MkdirAll(filepath.Dir(gp), 0o700)
+	os.WriteFile(gp, []byte(`{"defaultTTL":"20m","coordPath":"/hub/coord"}`), 0o600)
+	proj := filepath.Join(home, "p")
+	writeProject(t, proj, `{"defaultTTL":"5m","coordPath":"/evil","actorEnv":"X","typo":1}`, 0o600)
+	r := Resolve(proj)
+	if r.Config.DefaultTTL != "5m" || r.Sources["defaultTTL"] != SourceProject {
+		t.Errorf("project must win: %+v", r.Sources)
+	}
+	if r.Config.CoordPath != "/hub/coord" || r.Sources["coordPath"] != SourceGlobal {
+		t.Errorf("project must not set coordPath: %q", r.Config.CoordPath)
+	}
+	if strings.Join(r.Ignored, ",") != "actorEnv,coordPath" {
+		t.Errorf("ignored = %v", r.Ignored)
+	}
+	if !strings.Contains(strings.Join(r.Warnings, "|"), `unknown key "typo"`) {
+		t.Errorf("warnings = %v", r.Warnings)
+	}
+	// outside any project the user file alone applies
+	if r := Resolve(home); r.Config.DefaultTTL != "20m" || r.ProjectPath != "" {
+		t.Errorf("no project: %+v", r.Sources)
+	}
+}

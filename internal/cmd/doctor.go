@@ -68,6 +68,9 @@ func configCheck() Check {
 		return Check{Name: "config", Status: "warn", Detail: warn,
 			Fix: "fix or remove " + path + " (defaults are used meanwhile)"}
 	}
+	if pp := config.Loaded().ProjectPath; pp != "" {
+		return Check{Name: "config", Status: "ok", Detail: "parsed " + path + " with project file " + pp}
+	}
 	return Check{Name: "config", Status: "ok", Detail: "parsed " + path}
 }
 

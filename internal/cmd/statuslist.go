@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
+	"github.com/andrew-bierman/beads-lease/internal/config"
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 	"github.com/andrew-bierman/beads-lease/internal/lease"
 )
@@ -41,7 +42,7 @@ var statusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		env := &cliutil.Envelope{Operation: "status", Leases: rows}
+		env := &cliutil.Envelope{Operation: "status", Leases: rows, Hub: c.Coord, ProjectDir: config.ProjectDir()}
 		cliutil.Emit(env, jsonOut, table(rows, statusFull))
 		return nil
 	},
@@ -61,7 +62,7 @@ var listCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		env := &cliutil.Envelope{Operation: "list", Leases: rows}
+		env := &cliutil.Envelope{Operation: "list", Leases: rows, Hub: c.Coord, ProjectDir: config.ProjectDir()}
 		cliutil.Emit(env, jsonOut, table(rows, statusFull))
 		return nil
 	},
