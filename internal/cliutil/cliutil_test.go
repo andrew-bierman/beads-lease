@@ -1,6 +1,8 @@
 package cliutil
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,5 +54,23 @@ func TestFailExitCodes(t *testing.T) {
 	}
 	if code := Fail(&Envelope{}, false, Usagef("bad")); code != ExitUsage {
 		t.Errorf("usage exit = %d, want %d", code, ExitUsage)
+	}
+}
+
+func TestEnvelopeDryRun(t *testing.T) {
+	withDryRun, err := json.Marshal(Envelope{SchemaVersion: 1, OK: true, DryRun: true})
+	if err != nil {
+		t.Fatalf("marshal DryRun=true: %v", err)
+	}
+	if !strings.Contains(string(withDryRun), `"dryRun":true`) {
+		t.Errorf("expected dryRun:true in %s", withDryRun)
+	}
+
+	withoutDryRun, err := json.Marshal(Envelope{SchemaVersion: 1, OK: true, DryRun: false})
+	if err != nil {
+		t.Fatalf("marshal DryRun=false: %v", err)
+	}
+	if strings.Contains(string(withoutDryRun), "dryRun") {
+		t.Errorf("expected dryRun to be omitted when false in %s", withoutDryRun)
 	}
 }

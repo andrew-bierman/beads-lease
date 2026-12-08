@@ -55,7 +55,11 @@ var releaseCmd = &cobra.Command{
 				Note:      trimmedReason,
 				TaskID:    t.ID,
 			}
-			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: resource:%s: would release", r.Key))
+			reasonText := ""
+			if trimmedReason != "" {
+				reasonText = " — " + trimmedReason
+			}
+			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: resource:%s: would release%s", r.Key, reasonText))
 			return nil
 		}
 		if err := lease.Release(c, r, trimmedReason); err != nil {

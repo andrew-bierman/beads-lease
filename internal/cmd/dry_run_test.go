@@ -124,3 +124,63 @@ func TestDryRunJSONEnvelopesAndExitCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestDryRunTextOutputAndClaimAlias(t *testing.T) {
+	listJSON := `[
+		{"id":"bl-owned","title":"Resource lease: cpu-window","assignee":"human-ui-test","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"},
+		{"id":"bl-other","title":"Resource lease: deploy-slot","assignee":"agent-x","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"}
+	]`
+	logPath := setupFakeCoordCLI(t, listJSON)
+
+	// claim alias --dry-run in human-readable text mode
+	code, out := runCapture(t, []string{"claim", "bench-box", "-t", "15m", "-m", "check alias", "--dry-run"})
+	if code != cliutil.ExitOK {
+		t.Fatalf("claim dry-run code = %d, want 0; out=%s", code, out)
+	}
+	if !strings.Contains(out, "dry-run: resource:bench-box: would claim for human-ui-test (~15m — check alias)") {
+		t.Fatalf("unexpected claim dry-run text: %q", out)
+	}
+
+	// acquire --dry-run with -w on busy resource fails immediately without waiting
+	code, out = runCapture(t, []string{"acquire", "deploy-slot", "-w", "30s", "--dry-run", "--json"})
+	if code != cliutil.ExitContention {
+		t.Fatalf("acquire busy -w dry-run code = %d, want %d; out=%s", code, cliutil.ExitContention, out)
+	}
+
+	// release --dry-run in text mode includes non-empty reason
+	code, out = runCapture(t, []string{"release", "cpu-window", "-m", "done testing", "--dry-run"})
+	if code != cliutil.ExitOK {
+		t.Fatalf("release dry-run text code = %d, want 0; out=%s", code, out)
+	}
+	if !strings.Contains(out, "dry-run: resource:cpu-window: would release — done testing") {
+		t.Fatalf("unexpected release dry-run text: %q", out)
+	}
+
+	// release --dry-run in text mode without reason
+	code, out = runCapture(t, []string{"release", "cpu-window", "--dry-run"})
+	if code != cliutil.ExitOK {
+		t.Fatalf("release dry-run text (no reason) code = %d, want 0; out=%s", code, out)
+	}
+	if strings.TrimSpace(out) != "dry-run: resource:cpu-window: would release" {
+		t.Fatalf("unexpected release dry-run text without reason: %q", out)
+	}
+
+	// heartbeat --dry-run in text mode
+	code, out = runCapture(t, []string{"heartbeat", "cpu-window", "--dry-run"})
+	if code != cliutil.ExitOK {
+		t.Fatalf("heartbeat dry-run text code = %d, want 0; out=%s", code, out)
+	}
+	if !strings.Contains(out, "dry-run: resource:cpu-window: would refresh lease") {
+		t.Fatalf("unexpected heartbeat dry-run text: %q", out)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		if line != "list --json" {
+			t.Fatalf("expected only read-only list calls, got %q", line)
+		}
+	}
+}
