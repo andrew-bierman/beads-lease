@@ -161,7 +161,7 @@ func TestDoctorFailingChecksExit1AndPrintEverything(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
-	if c := find(t, cs, "actor"); c.Status != "fail" || c.Fix == "" {
+	if c := find(t, cs, "actor"); c.Status != "ok" || !strings.Contains(c.Detail, "default identity") {
 		t.Errorf("actor = %+v", c)
 	}
 	if c := find(t, cs, "coord"); c.Status != "fail" || c.Fix == "" {
@@ -441,5 +441,27 @@ esac`
 		if strings.Contains(out, `"dryRun"`) {
 			t.Errorf("%v: non-dry-run JSON must omit dryRun, got %s", args, out)
 		}
+	}
+}
+
+func TestDoctorFreshMachineIsNotAFailure(t *testing.T) {
+	s := newSandbox(t, "")
+	cs, code := doctor(t, s, map[string]string{"BEADS_ACTOR": "", "BEADS_LEASE_COORD": "", "FLEET_LEASE_COORD": "", "BEADLE_COORD": "", "HOME": t.TempDir()})
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %+v", code, cs)
+	}
+	if c := find(t, cs, "coord"); c.Status != "skip" || c.Fix == "" {
+		t.Errorf("coord = %+v", c)
+	}
+	if c := find(t, cs, "config"); c.Status != "ok" {
+		t.Errorf("config = %+v", c)
+	}
+}
+
+func TestHubOperationsWorkWithoutActor(t *testing.T) {
+	s := newSandbox(t, "")
+	_, stderr, code := s.run(map[string]string{"BEADS_ACTOR": ""}, "status")
+	if code != 0 {
+		t.Fatalf("status without BEADS_ACTOR: exit %d: %s", code, stderr)
 	}
 }

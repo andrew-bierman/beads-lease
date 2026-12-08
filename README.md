@@ -59,7 +59,7 @@ beads-lease doctor [--json]                       # read-only health checks
 Legacy `lease` surface is kept: `beads-lease <resource> [minutes] [note...]`,
 `beads-lease --status [resource]`, `beads-lease --release <resource> [note...]`.
 
-Environment: `BEADS_ACTOR` (required — unique per machine+agent, never reuse
+Environment: `BEADS_ACTOR` (optional — unique per machine+agent, never reuse
 another's), `BEADS_LEASE_COORD` / `FLEET_LEASE_COORD` (override the hub wrapper
 path; default `~/Code/agent-coordination/bin/coord`).
 
@@ -256,9 +256,10 @@ Failure (`acquire` contention) example:
   wrapper via `BEADS_LEASE_COORD`. Resolution precedence:
   `BEADS_LEASE_COORD` > `BEADLE_COORD` > `FLEET_LEASE_COORD` > config
   `coordPath` > `~/Code/agent-coordination/bin/coord`.
-- **Identity selection (`BEADS_ACTOR`):** Set `BEADS_ACTOR` (always required
-  for hub operations, never cached or inferred; configured via `actorEnv` with
-  `BEADS_ACTOR` fallback). Human clients and isolated callers must use their own
+- **Identity selection (`BEADS_ACTOR`):** Set `BEADS_ACTOR` per agent
+  (configured via `actorEnv` with `BEADS_ACTOR` fallback). When unset, the
+  identity is `lease-<short hostname>`, so single-agent machines work without
+  setup; several agents on one machine must set their own. Human clients and isolated callers must use their own
   distinct identity and **never reuse a fleet agent's identity**.
 
 ## What was copied from worklease — and what wasn't
