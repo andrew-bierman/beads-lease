@@ -44,7 +44,9 @@ func TestDryRunReadOnlyContract(t *testing.T) {
 	listJSON := `[
 		{"id":"bl-1","title":"Resource lease: free-slot","assignee":null,"status":"open"},
 		{"id":"bl-2","title":"Resource lease: owned-slot","assignee":"agent-a","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"},
-		{"id":"bl-3","title":"Resource lease: busy-slot","assignee":"agent-b","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"}
+		{"id":"bl-3","title":"Resource lease: busy-slot","assignee":"agent-b","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"},
+		{"id":"bl-4","title":"Resource lease: stale-slot","assignee":"agent-b","status":"open"},
+		{"id":"bl-5","title":"Resource lease: stale-own-slot","assignee":"agent-a","status":"open"}
 	]`
 	c, logPath := writeFakeCoord(t, listJSON)
 
@@ -54,6 +56,12 @@ func TestDryRunReadOnlyContract(t *testing.T) {
 	if task, found, err := AcquireDryRun(c, Normalize("free-slot")); err != nil || !found || task.ID != "bl-1" {
 		t.Fatalf("AcquireDryRun(free) = (%+v, %v, %v)", task, found, err)
 	}
+	if task, found, err := AcquireDryRun(c, Normalize("owned-slot")); err != nil || !found || task.ID != "bl-2" {
+		t.Fatalf("AcquireDryRun(owned) = (%+v, %v, %v)", task, found, err)
+	}
+	if task, found, err := AcquireDryRun(c, Normalize("stale-slot")); err != nil || !found || task.ID != "bl-4" {
+		t.Fatalf("AcquireDryRun(stale) = (%+v, %v, %v)", task, found, err)
+	}
 	if _, _, err := AcquireDryRun(c, Normalize("busy-slot")); err == nil {
 		t.Fatal("AcquireDryRun(busy) expected contention error")
 	}
@@ -61,12 +69,24 @@ func TestDryRunReadOnlyContract(t *testing.T) {
 	if task, err := ReleaseDryRun(c, Normalize("owned-slot")); err != nil || task.ID != "bl-2" {
 		t.Fatalf("ReleaseDryRun(owned) = (%+v, %v)", task, err)
 	}
+	if _, err := ReleaseDryRun(c, Normalize("new-slot")); err == nil {
+		t.Fatal("ReleaseDryRun(unregistered) expected not-yours error")
+	}
+	if _, err := ReleaseDryRun(c, Normalize("free-slot")); err == nil {
+		t.Fatal("ReleaseDryRun(free) expected not-yours error")
+	}
 	if _, err := ReleaseDryRun(c, Normalize("busy-slot")); err == nil {
 		t.Fatal("ReleaseDryRun(busy) expected not-yours error")
 	}
 
 	if task, err := HeartbeatDryRun(c, Normalize("owned-slot")); err != nil || task.ID != "bl-2" {
 		t.Fatalf("HeartbeatDryRun(owned) = (%+v, %v)", task, err)
+	}
+	if _, err := HeartbeatDryRun(c, Normalize("new-slot")); err == nil {
+		t.Fatal("HeartbeatDryRun(unregistered) expected not-yours error")
+	}
+	if _, err := HeartbeatDryRun(c, Normalize("stale-own-slot")); err == nil {
+		t.Fatal("HeartbeatDryRun(stale-own) expected claim-lost error")
 	}
 	if _, err := HeartbeatDryRun(c, Normalize("busy-slot")); err == nil {
 		t.Fatal("HeartbeatDryRun(busy) expected not-yours error")
