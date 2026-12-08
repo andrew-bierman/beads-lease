@@ -28,12 +28,12 @@ type Check struct {
 // runChecks is read-only: the only hub call is `coord list --json`.
 func runChecks(cfg *config.Config) []Check {
 	var out []Check
-	actorOK := cfg.Actor() != ""
-	if actorOK {
+	if cfg.ExplicitActor() != "" {
 		out = append(out, Check{Name: "actor", Status: "ok", Detail: "identity set: " + cfg.Actor()})
 	} else {
-		out = append(out, Check{Name: "actor", Status: "fail", Detail: cfg.ActorEnv + " is not set",
-			Fix: fmt.Sprintf("export %s=<agent-machine>", cfg.ActorEnv)})
+		out = append(out, Check{Name: "actor", Status: "ok",
+			Detail: "using the default identity " + cfg.Actor() + " (derived from the hostname)",
+			Fix:    fmt.Sprintf("optional: export %s=<agent-machine> to give each agent its own identity", cfg.ActorEnv)})
 	}
 
 	out = append(out, configCheck())
@@ -42,6 +42,9 @@ func runChecks(cfg *config.Config) []Check {
 	coordOK := false
 	st, err := os.Stat(coord)
 	switch {
+	case err != nil && !cfg.CoordExplicit():
+		out = append(out, Check{Name: "coord", Status: "skip", Detail: "no coordination hub on this machine (looked for " + coord + "); leases need one",
+			Fix: "set BEADS_LEASE_COORD or coordPath to the hub's bin/coord"})
 	case err != nil:
 		out = append(out, Check{Name: "coord", Status: "fail", Detail: "coord wrapper not found: " + coord,
 			Fix: "set BEADS_LEASE_COORD or coordPath to the hub's bin/coord"})
@@ -53,8 +56,8 @@ func runChecks(cfg *config.Config) []Check {
 		out = append(out, Check{Name: "coord", Status: "ok", Detail: "coord wrapper: " + coord})
 	}
 
-	if !actorOK || !coordOK {
-		return append(out, Check{Name: "hub", Status: "skip", Detail: "needs a set actor and a usable coord wrapper"})
+	if !coordOK {
+		return append(out, Check{Name: "hub", Status: "skip", Detail: "needs a usable coord wrapper"})
 	}
 	return append(out, hubCheck(&hub.Client{Coord: coord}))
 }

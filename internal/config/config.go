@@ -314,14 +314,46 @@ func (c *Config) ResolveCoord() string {
 }
 
 // Actor returns the claiming identity from the configured identity env var,
-// falling back to BEADS_ACTOR (the hub-wide contract) when they differ.
+// falling back to BEADS_ACTOR (the hub-wide contract) when they differ, and
+// finally to DefaultActor so an unset variable is never a hard failure.
 func (c *Config) Actor() string {
+	if v := c.ExplicitActor(); v != "" {
+		return v
+	}
+	return DefaultActor()
+}
+
+// ExplicitActor is the identity the environment sets, or "" when none is.
+func (c *Config) ExplicitActor() string {
 	for _, env := range []string{c.ActorEnv, "BEADS_ACTOR"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			return v
 		}
 	}
 	return ""
+}
+
+// DefaultActor is "lease-<short hostname>": unique per machine, stable across
+// runs, so claims made without BEADS_ACTOR can still be released and
+// heartbeated. Several agents on one machine share it; set BEADS_ACTOR per agent.
+func DefaultActor() string {
+	host, _ := os.Hostname()
+	host, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		host = "local"
+	}
+	return "lease-" + host
+}
+
+// CoordExplicit reports whether the coord wrapper path was chosen by the user
+// (env or config) rather than falling back to the default hub location.
+func (c *Config) CoordExplicit() bool {
+	for _, env := range []string{"BEADS_LEASE_COORD", "BEADLE_COORD", "FLEET_LEASE_COORD"} {
+		if os.Getenv(env) != "" {
+			return true
+		}
+	}
+	return c.CoordPath != ""
 }
 
 // LoadWarning is the warning Load recorded for the active config file ("" if none).

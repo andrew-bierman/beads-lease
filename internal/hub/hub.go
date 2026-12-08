@@ -6,6 +6,7 @@ package hub
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -59,10 +60,12 @@ type Client struct {
 // resolves the coord wrapper path. Both come from configuration.
 func New() (*Client, error) {
 	cfg := config.Load()
-	if cfg.Actor() == "" {
-		return nil, cliutil.Usagef(
-			"%s is not set; export %s=<agent-machine> (e.g. glm-andrew-bierman)",
-			cfg.ActorEnv, cfg.ActorEnv)
+	if cfg.ExplicitActor() == "" {
+		// bd reads BEADS_ACTOR from the environment; pin the default so the
+		// claim bd records is the identity this tool later compares against.
+		if err := os.Setenv("BEADS_ACTOR", cfg.Actor()); err != nil {
+			return nil, err
+		}
 	}
 	return &Client{Coord: cfg.ResolveCoord()}, nil
 }
