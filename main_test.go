@@ -309,3 +309,137 @@ func TestListJSONNamesHubAndProject(t *testing.T) {
 		t.Errorf("projectDir = %q, want %q", v.ProjectDir, proj)
 	}
 }
+
+func TestDryRunSandboxContract(t *testing.T) {
+	coordBody := `if [ "$1" = "list" ]; then
+  cat <<'EOF'
+[
+  {"id":"x-free","title":"Resource lease: free-slot","status":"open"},
+  {"id":"x-owned","title":"Resource lease: owned-slot","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"},
+  {"id":"x-busy","title":"Resource lease: busy-slot","status":"in_progress","assignee":"other-actor","lease_expires_at":"2099-01-01T00:00:00Z"}
+]
+EOF
+  exit 0
+fi
+echo "unexpected mutating coord call: $*" >&2
+exit 99`
+	s := newSandbox(t, coordBody)
+
+	assertJSON := func(args []string, wantCode int, wantOK bool, wantOp, wantRes, wantErrReason string) map[string]any {
+		t.Helper()
+		out, stderr, code := s.run(nil, args...)
+		if code != wantCode {
+			t.Fatalf("%v: code=%d want %d; stdout=%s stderr=%s", args, code, wantCode, out, stderr)
+		}
+		var env map[string]any
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("%v: invalid JSON: %v; out=%q", args, err, out)
+		}
+		if env["ok"] != wantOK {
+			t.Errorf("%v: ok=%v want %v; out=%s", args, env["ok"], wantOK, out)
+		}
+		if env["dryRun"] != true {
+			t.Errorf("%v: dryRun=%v want true; out=%s", args, env["dryRun"], out)
+		}
+		if wantOp != "" && env["operation"] != wantOp {
+			t.Errorf("%v: operation=%v want %q", args, env["operation"], wantOp)
+		}
+		if wantRes != "" && env["resource"] != wantRes {
+			t.Errorf("%v: resource=%v want %q", args, env["resource"], wantRes)
+		}
+		if wantErrReason != "" {
+			errObj, _ := env["error"].(map[string]any)
+			if errObj == nil || errObj["reason"] != wantErrReason {
+				t.Errorf("%v: error=%v want reason %q", args, env["error"], wantErrReason)
+			}
+		}
+		return env
+	}
+
+	// acquire --dry-run --json: free, unregistered, and contended
+	env := assertJSON([]string{"acquire", "free-slot", "--dry-run", "--json"}, 0, true, "acquire", "resource:free-slot", "")
+	if env["task"] != "x-free" || env["holder"] != "test-actor" {
+		t.Errorf("acquire free-slot envelope = %v", env)
+	}
+	env = assertJSON([]string{"acquire", "new-slot", "--dry-run", "--json"}, 0, true, "acquire", "resource:new-slot", "")
+	if _, hasTask := env["task"]; hasTask || env["holder"] != "test-actor" {
+		t.Errorf("acquire new-slot envelope = %v", env)
+	}
+	assertJSON([]string{"acquire", "busy-slot", "-w", "30s", "--dry-run", "--json"}, 2, false, "", "", "already-claimed")
+
+	// release --dry-run --json: owned and not-owned
+	assertJSON([]string{"release", "owned-slot", "-m", "done", "--dry-run", "--json"}, 0, true, "release", "resource:owned-slot", "")
+	assertJSON([]string{"release", "busy-slot", "--dry-run", "--json"}, 2, false, "", "", "not-claim-holder")
+
+	// heartbeat --dry-run --json: owned and unregistered
+	env = assertJSON([]string{"heartbeat", "owned-slot", "--dry-run", "--json"}, 0, true, "heartbeat", "resource:owned-slot", "")
+	if env["task"] != "x-owned" || env["holder"] != "test-actor" {
+		t.Errorf("heartbeat owned-slot envelope = %v", env)
+	}
+	assertJSON([]string{"heartbeat", "new-slot", "--dry-run", "--json"}, 2, false, "", "", "not-claim-holder")
+
+	// Human-readable text previews
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"acquire", "free-slot", "--dry-run"}, "would claim"},
+		{[]string{"release", "owned-slot", "-m", "done", "--dry-run"}, "release"},
+		{[]string{"heartbeat", "owned-slot", "--dry-run"}, "would refresh"},
+	} {
+		out, stderr, code := s.run(nil, tc.args...)
+		if code != 0 || !strings.Contains(out, "dry-run") || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: code=%d out=%q stderr=%q", tc.args, code, out, stderr)
+		}
+	}
+
+	// Strictly read-only: every coord call must be list --json.
+	calls := s.coordCalls()
+	if len(calls) == 0 {
+		t.Fatal("expected coord list calls")
+	}
+	for _, c := range calls {
+		if c != "list --json" {
+			t.Errorf("non-read-only coord call %q in %v", c, calls)
+		}
+	}
+}
+
+func TestNonDryRunJSONOmitsDryRun(t *testing.T) {
+	coordBody := `case "$1" in
+  list)
+    if [ -f "$HOME/claimed" ]; then
+      echo '[{"id":"x-free","title":"Resource lease: free-slot","status":"in_progress","assignee":"test-actor"},{"id":"x-owned","title":"Resource lease: owned-slot","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"}]'
+    else
+      echo '[{"id":"x-free","title":"Resource lease: free-slot","status":"open"},{"id":"x-owned","title":"Resource lease: owned-slot","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"}]'
+    fi
+    ;;
+  show)
+    echo '{"id":"x-free","title":"Resource lease: free-slot","status":"in_progress","assignee":"test-actor"}'
+    ;;
+  update)
+    touch "$HOME/claimed"
+    echo '{"id":"x-free","status":"in_progress","assignee":"test-actor"}'
+    ;;
+  note|heartbeat|sync)
+    ;;
+  *)
+    echo "unexpected coord verb: $*" >&2
+    exit 99
+    ;;
+esac`
+	for _, args := range [][]string{
+		{"acquire", "free-slot", "--json"},
+		{"heartbeat", "owned-slot", "--json"},
+		{"release", "owned-slot", "--json"},
+	} {
+		s := newSandbox(t, coordBody)
+		out, stderr, code := s.run(nil, args...)
+		if code != 0 {
+			t.Fatalf("%v: code=%d stdout=%s stderr=%s", args, code, out, stderr)
+		}
+		if strings.Contains(out, `"dryRun"`) {
+			t.Errorf("%v: non-dry-run JSON must omit dryRun, got %s", args, out)
+		}
+	}
+}
