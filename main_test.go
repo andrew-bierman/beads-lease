@@ -316,7 +316,9 @@ func TestDryRunSandboxContract(t *testing.T) {
 [
   {"id":"x-free","title":"Resource lease: free-slot","status":"open"},
   {"id":"x-owned","title":"Resource lease: owned-slot","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"},
-  {"id":"x-busy","title":"Resource lease: busy-slot","status":"in_progress","assignee":"other-actor","lease_expires_at":"2099-01-01T00:00:00Z"}
+  {"id":"x-busy","title":"Resource lease: busy-slot","status":"in_progress","assignee":"other-actor","lease_expires_at":"2099-01-01T00:00:00Z"},
+  {"id":"x-no-expiry","title":"Resource lease: no-expiry","status":"in_progress","assignee":"test-actor"},
+  {"id":"x-malformed-expiry","title":"Resource lease: malformed-expiry","status":"in_progress","assignee":"test-actor","lease_expires_at":"not-a-timestamp"}
 ]
 EOF
   exit 0
@@ -335,6 +337,9 @@ exit 99`
 		if err := json.Unmarshal([]byte(out), &env); err != nil {
 			t.Fatalf("%v: invalid JSON: %v; out=%q", args, err, out)
 		}
+		if env["schemaVersion"] != float64(1) {
+			t.Errorf("%v: schemaVersion=%v want 1", args, env["schemaVersion"])
+		}
 		if env["ok"] != wantOK {
 			t.Errorf("%v: ok=%v want %v; out=%s", args, env["ok"], wantOK, out)
 		}
@@ -349,8 +354,8 @@ exit 99`
 		}
 		if wantErrReason != "" {
 			errObj, _ := env["error"].(map[string]any)
-			if errObj == nil || errObj["reason"] != wantErrReason {
-				t.Errorf("%v: error=%v want reason %q", args, env["error"], wantErrReason)
+			if errObj["reason"] != wantErrReason || errObj["exitCode"] != float64(code) {
+				t.Errorf("%v: error=%v want reason %q and exitCode %d", args, env["error"], wantErrReason, code)
 			}
 		}
 		return env
@@ -373,8 +378,17 @@ exit 99`
 
 	// heartbeat --dry-run --json: owned and unregistered
 	env = assertJSON([]string{"heartbeat", "owned-slot", "--dry-run", "--json"}, 0, true, "heartbeat", "resource:owned-slot", "")
-	if env["task"] != "x-owned" || env["holder"] != "test-actor" {
+	if env["task"] != "x-owned" || env["holder"] != "test-actor" || env["expiresAt"] != "2099-01-01T00:00:00Z" {
 		t.Errorf("heartbeat owned-slot envelope = %v", env)
+	}
+	for _, resource := range []string{"no-expiry", "malformed-expiry"} {
+		env := assertJSON([]string{"heartbeat", resource, "--dry-run", "--json"}, 0, true, "heartbeat", "resource:"+resource, "")
+		if expiry, present := env["expiresAt"]; present {
+			t.Errorf("heartbeat %s: expiresAt=%v, want key omitted", resource, expiry)
+		}
+		if env["task"] != "x-"+resource || env["holder"] != "test-actor" {
+			t.Errorf("heartbeat %s envelope = %v", resource, env)
+		}
 	}
 	assertJSON([]string{"heartbeat", "new-slot", "--dry-run", "--json"}, 2, false, "", "", "not-claim-holder")
 
@@ -392,6 +406,9 @@ exit 99`
 			t.Errorf("%v: code=%d out=%q stderr=%q", tc.args, code, out, stderr)
 		}
 	}
+
+	s.dir = s.project(`{"contentionExit":5}`)
+	assertJSON([]string{"heartbeat", "busy-slot", "--dry-run", "--json"}, 5, false, "", "", "not-claim-holder")
 
 	// Strictly read-only: every coord call must be list --json.
 	calls := s.coordCalls()
