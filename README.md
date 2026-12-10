@@ -14,6 +14,8 @@ Claims are ordinary Beads claims on the coordination hub: atomic, leased
 optional capacity admission (queueing, sizing, containment); on macOS the
 claims are the whole system.
 
+See the [go-live roadmap](docs/ROADMAP.md) for the remaining launch gates.
+
 ## Install
 
 ```sh
