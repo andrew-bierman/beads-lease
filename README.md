@@ -71,13 +71,15 @@ path; default `~/Code/agent-coordination/bin/coord`).
 
 - Resource ids are `resource:<name>`, stored as hub tasks titled
   `Resource lease: <name>` — visible next to the work agents already read.
-- A positive `--wait` sets one acquisition deadline for `acquire` and `run`.
-  It covers the initial lookup, registration if needed, polling every 5s,
+- A positive `--wait` sets one deadline for lease acquisition in `acquire` and
+  `run`. It covers the initial lookup, registration if needed, polling every 5s,
   a sync about every 30s while polling, the claim, and best-effort follow-up
   calls. Acquisition starts no further hub calls after the deadline. A claim
   confirmed in time still succeeds if a follow-up times out. Omitting
   `--wait` or setting it to zero makes one immediate attempt without an
   acquisition deadline. For `run`, the flag applies only to acquisition.
+  With `acquire --dry-run`, the CLI validates `--wait` and makes one read-only
+  lookup without an acquisition deadline.
 - If the deadline expires and the last reliable lookup showed another holder,
   acquisition reports `already-claimed` with the configured contention exit
   code (default `2`), the holder, and the expiry when available. If a claim
