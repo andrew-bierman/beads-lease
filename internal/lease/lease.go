@@ -59,11 +59,7 @@ func Resolve(c *hub.Client, r Ref) (hub.Task, bool, error) {
 	if err != nil || found {
 		return t, false, err
 	}
-	created, err := c.Create(r.Title(), hub.Describe(r.Key))
-	if err != nil {
-		return hub.Task{}, false, err
-	}
-	return created, true, nil
+	return c.Register(r.Title(), hub.Describe(r.Key))
 }
 
 // Acquire claims the resource, waiting up to `wait` (0 = refuse immediately).
@@ -111,7 +107,7 @@ func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Dur
 }
 
 // AcquireDryRun validates whether the caller could acquire r using only
-// read-only hub lookups (list --json). It returns the existing registry task
+// read-only hub lookups. It returns the existing registry task
 // when registered (zero value when unregistered) without creating, claiming,
 // noting, or polling.
 func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
