@@ -261,7 +261,7 @@ Failure (`acquire` contention) example:
 | Exit code | Constant | `error.reason` & verb behavior |
 | --- | --- | --- |
 | `0` | `ExitOK` | Operation succeeded (`ok: true`) on `acquire`, `release`, or `heartbeat` (or `--dry-run` check passed). |
-| `1` | `ExitInternal` | `hub-failure` (`coord` failed or acquisition timed out before a claim started), `claim-unconfirmed` (claim result unavailable by the acquisition deadline on `acquire` or `run`), `internal` (parse/internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
+| `1` | `ExitInternal` | `hub-failure` (`coord` failed or the acquisition deadline expired before a claim started, without a last reliable observation of another holder), `claim-unconfirmed` (claim result unavailable by the acquisition deadline on `acquire` or `run`), `internal` (parse/internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
 | `2` | `ExitContention` | `already-claimed` on `acquire` or `run` when held by another actor. `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor. The code is configurable via `contentionExit` and defaults to `2`. |
 | `64` | `ExitUsage` | `invalid-argument`: `*cliutil.E` errors (e.g., missing `BEADS_ACTOR`, missing resource name, invalid `--ttl` or `--wait`) emit the JSON `error` envelope on stdout and exit `64`; Cobra flag/argument parse errors print to stderr and exit `64` without a JSON envelope. |
 | `130` | `ExitInterrupt` | Interrupted (`SIGINT`/`SIGTERM`). |
