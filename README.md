@@ -7,8 +7,10 @@ work, measurement quiet windows, anything two agents might grab at once —
 honestly held across every agent and machine, with **one binary and one CLI
 surface on macOS and Linux**.
 
-Claims are ordinary Beads claims on the coordination hub: atomic, leased
-(expiry + heartbeat + reclaim come from `bd`), cross-machine via git sync.
+Claims use Beads on the coordination hub for atomic acquisition, expiry,
+heartbeat, and reclaim. For cross-machine first registration, use the
+[shared-hub setup](#first-registration-on-a-shared-hub). Legacy clone
+workflows use Git sync.
 **bd is the sole authority; beads-lease owns no state of its own.** On Linux boxes,
 [leasehold](https://github.com/chalkworth/leasehold) sits underneath as
 optional capacity admission (queueing, sizing, containment); on macOS the
@@ -70,8 +72,8 @@ path; default `~/Code/agent-coordination/bin/coord`).
 - Resource ids are `resource:<name>`, stored as hub tasks titled
   `Resource lease: <name>` — visible next to the work agents already read.
 - Contention is a structured outcome: exit `2`, holder named, expiry shown.
-  With `--wait`, acquire polls the local clone every 5s and git-syncs the hub
-  every 30s until free or the deadline passes.
+  With `--wait`, acquire polls the configured hub every 5s and attempts a
+  sync every 30s until the resource is free or the deadline passes.
 - `run` heartbeats the lease for as long as the worker lives and **stops the
   worker if the lease is lost** (expired and reclaimed) — a claim you no
   longer hold must not keep running. Exit codes propagate; interruption
@@ -264,6 +266,63 @@ Failure (`acquire` contention) example:
   setup; several agents on one machine must set their own. Human clients and isolated callers must use their own
   distinct identity and **never reuse a fleet agent's identity**.
 
+### First registration on a shared hub
+
+Use the stock `agent-coordination/bin/coord` wrapper (qualified at
+`d4e00a1`), native Beads 1.3.4 build `7ef2fd05e`, and Dolt server 2.7.6.
+Every writer must reach the same writable TCP endpoint, database, and branch
+and use the same stable `issue_prefix`. Keep lookup, create, and claim on
+that route. Independently writable clones and branches cannot safely
+register resources through later Git sync.
+
+During the maintenance window, pause first registrations and run these
+checks through the configured wrapper in each writer workspace.
+
+```sh
+coord version --json
+coord dolt show --json
+coord sql 'SELECT DATABASE() AS database_name, ACTIVE_BRANCH() AS branch_name, DOLT_VERSION() AS dolt_version' --json
+coord config get issue_prefix --json
+```
+
+From each writer workspace, verify that the canonical TCP endpoint reaches
+the same writable Dolt primary. Confirm that each wrapper reports a
+reachable, non-embedded Dolt server and the expected host, port, database,
+branch, and prefix. Use a loopback endpoint only when all writers run on
+the same host.
+
+Inspect any legacy duplicate titles using the task IDs in the ambiguity error
+(`coord show <id> --json`). Coordinate with the record owners and reconcile
+the duplicates by ID until the complete registry has one matching title.
+Keep existing unique task IDs.
+
+Set the marker in the authoritative database after verifying the route.
+Replace the example with the actual `host:port/database@branch` and read it
+back through each writer's wrapper.
+
+```sh
+coord config set lease.registry.authority 'hub.example:3307/leases@main'
+coord config get lease.registry.authority --json
+```
+
+Before exposing any clone or replica to writers, remove its copied marker
+with `coord config unset lease.registry.authority` against that copy.
+
+Resume first registrations after all writers have upgraded and the shared-hub
+proof passes for the deployed versions. Before rollback, pause first
+registrations and run `coord config unset lease.registry.authority`.
+Older binaries ignore this marker and can create a second task for a title,
+so keep the pause in place while mixed-version writers are active. Preserve
+the authoritative database and existing task IDs through the cutover.
+
+The opt-in proof uses the pinned `bd` and `dolt` on `PATH` and starts a
+throwaway loopback server. Set `BEADS_LEASE_TEST_COORD` to the stock wrapper
+path if it lives outside `~/Code/agent-coordination/bin/coord`.
+
+```sh
+BEADS_LEASE_TEST_REAL_HUB=1 go test -run '^TestSharedHubFirstRegistration$' -count=1 -v .
+```
+
 ## What was copied from worklease — and what wasn't
 
 [worklease](https://github.com/brettinternet/worklease) is the design
@@ -273,8 +332,8 @@ families, the JSON envelope with stable reasons, relative expiry display,
 and run-supervision semantics.
 
 Deliberately skipped: any second authority (its local SQLite handles and
-TLS/invite remote server) — the Beads hub is canonical for this fleet and
-git sync is the cross-machine transport; plus TUI, MCP, completions,
+TLS/invite remote server) since the Beads hub is canonical for this fleet.
+The implementation also omits TUI, MCP, completions,
 `watch`/`events`/`history` (bd notes + hub git history cover these),
 `transfer`/`checkpoint`/`replace-file`/operation replay (bd claims + notes
 cover the need), and provider policies.
@@ -283,8 +342,9 @@ cover the need), and provider policies.
 
 - The Beads hub is canonical; beads-lease adds no second coordination system and
   stores nothing outside it.
-- Sync before claiming on a different machine (`bin/coord sync --json`);
-  `--wait` syncs while it polls.
+- Follow the [shared-hub setup](#first-registration-on-a-shared-hub) for
+  first registration. In legacy clone workflows, sync before claiming on a
+  different machine (`bin/coord sync --json`).
 - Protocol: `dotfiles docs/guides/agent-resource-protocol.md`.
 
 ## License

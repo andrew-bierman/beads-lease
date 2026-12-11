@@ -119,7 +119,7 @@ func TestDryRunJSONEnvelopesAndExitCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-		if line != "list --json" {
+		if line != "list --all --limit 0 --json" {
 			t.Fatalf("expected only read-only list calls, got %q", line)
 		}
 	}
@@ -179,7 +179,7 @@ func TestDryRunTextOutputAndClaimAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-		if line != "list --json" {
+		if line != "list --all --limit 0 --json" {
 			t.Fatalf("expected only read-only list calls, got %q", line)
 		}
 	}

@@ -6,8 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 )
 
 var binPath string
@@ -308,6 +311,9 @@ func TestListJSONNamesHubAndProject(t *testing.T) {
 	if got, _ := filepath.EvalSymlinks(v.ProjectDir); got != func() string { p, _ := filepath.EvalSymlinks(proj); return p }() {
 		t.Errorf("projectDir = %q, want %q", v.ProjectDir, proj)
 	}
+	if calls := s.coordCalls(); !slices.Equal(calls, []string{"list --json", "list --json"}) {
+		t.Errorf("aggregate list coord calls = %q, want the default listing", calls)
+	}
 }
 
 func TestDryRunSandboxContract(t *testing.T) {
@@ -410,14 +416,14 @@ exit 99`
 	s.dir = s.project(`{"contentionExit":5}`)
 	assertJSON([]string{"heartbeat", "busy-slot", "--dry-run", "--json"}, 5, false, "", "", "not-claim-holder")
 
-	// Strictly read-only: every coord call must be list --json.
+	// Every preview must use the complete read-only lookup.
 	calls := s.coordCalls()
 	if len(calls) == 0 {
 		t.Fatal("expected coord list calls")
 	}
 	for _, c := range calls {
-		if c != "list --json" {
-			t.Errorf("non-read-only coord call %q in %v", c, calls)
+		if c != "list --all --limit 0 --json" {
+			t.Errorf("unexpected coord call %q in %v", c, calls)
 		}
 	}
 }
@@ -480,5 +486,119 @@ func TestHubOperationsWorkWithoutActor(t *testing.T) {
 	_, stderr, code := s.run(map[string]string{"BEADS_ACTOR": ""}, "status")
 	if code != 0 {
 		t.Fatalf("status without BEADS_ACTOR: exit %d: %s", code, stderr)
+	}
+}
+
+func TestSingleResourceCommandsRejectAmbiguousRegistry(t *testing.T) {
+	coordBody := `case "$*" in
+  'list --all --limit 0 --json')
+    echo '[{"id":"x-z","title":"Resource lease: Key","status":"in_progress","assignee":"test-actor"},{"id":"x-a","title":"  RESOURCE LEASE: KEY  ","status":"closed"}]' ;;
+  *) exit 99 ;;
+esac`
+	for _, tc := range []struct {
+		command string
+		dryRun  bool
+	}{
+		{"acquire", false}, {"status", false}, {"release", false}, {"heartbeat", false},
+		{"acquire", true}, {"release", true}, {"heartbeat", true},
+	} {
+		name := tc.command
+		if tc.dryRun {
+			name += "-dry-run"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t, coordBody)
+			args := []string{tc.command, "key", "--json"}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
+			}
+			out, stderr, code := s.run(nil, args...)
+			if code != cliutil.ExitInternal {
+				t.Fatalf("%v: exit %d, want %d; stdout=%s stderr=%s", args, code, cliutil.ExitInternal, out, stderr)
+			}
+			var receipt cliutil.Envelope
+			if err := json.Unmarshal([]byte(out), &receipt); err != nil {
+				t.Fatalf("%v: invalid JSON: %v; out=%s", args, err, out)
+			}
+			if receipt.OK || receipt.DryRun != tc.dryRun || receipt.Error == nil ||
+				receipt.Error.ExitCode != cliutil.ExitInternal || receipt.Error.Reason != "hub-failure" ||
+				!strings.Contains(receipt.Error.Message, "ambiguous") ||
+				!strings.Contains(receipt.Error.Message, "Resource lease: key") ||
+				!strings.Contains(receipt.Error.Message, "x-a, x-z") {
+				t.Fatalf("%v: unexpected receipt %s", args, out)
+			}
+			if calls := s.coordCalls(); !slices.Equal(calls, []string{"list --all --limit 0 --json"}) {
+				t.Errorf("coord calls = %q, want exactly one complete list", calls)
+			}
+		})
+	}
+}
+
+func TestClosedLegacyRegistryClaimRefusal(t *testing.T) {
+	coordBody := `case "$*" in
+  'list --all --limit 0 --json')
+    echo '[{"id":"x-closed","title":"  RESOURCE LEASE: KEY  ","status":"closed"}]' ;;
+  'update x-closed --claim --json') echo 'cannot claim a closed issue' >&2; exit 1 ;;
+  *) exit 99 ;;
+esac`
+	s := newSandbox(t, coordBody)
+
+	out, stderr, code := s.run(nil, "status", "key", "--json")
+	var status cliutil.Envelope
+	if err := json.Unmarshal([]byte(out), &status); err != nil || code != cliutil.ExitOK ||
+		!status.OK || status.Found == nil || !*status.Found || status.TaskID != "x-closed" {
+		t.Fatalf("status: exit %d, stdout=%s stderr=%s", code, out, stderr)
+	}
+
+	out, stderr, code = s.run(nil, "acquire", "key", "--json")
+	var claim cliutil.Envelope
+	if err := json.Unmarshal([]byte(out), &claim); err != nil || code != cliutil.ExitContention ||
+		claim.Error == nil || claim.Error.Reason != "already-claimed" ||
+		!strings.Contains(claim.Error.Message, "claim failed") {
+		t.Fatalf("acquire: exit %d, stdout=%s stderr=%s", code, out, stderr)
+	}
+	want := []string{"list --all --limit 0 --json", "list --all --limit 0 --json", "update x-closed --claim --json"}
+	if got := s.coordCalls(); !slices.Equal(got, want) {
+		t.Errorf("coord calls = %q, want %q", got, want)
+	}
+}
+
+func TestAcquireReusesLegacyRegistryTask(t *testing.T) {
+	coordBody := `case "$*" in
+  'list --all --limit 0 --json')
+    if [ -f "$HOME/claimed" ]; then
+      echo '[{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"test-actor"}]'
+    else
+      echo '[{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"open"}]'
+    fi ;;
+  'update x-legacy --claim --json') touch "$HOME/claimed" ;;
+  'show x-legacy --json')
+    echo '{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"test-actor"}' ;;
+  'update x-legacy --status open --json') rm "$HOME/claimed" ;;
+  'update x-legacy --assignee  --json'|'note x-legacy '*) ;;
+  *) echo "unexpected coord call: $*" >&2; exit 99 ;;
+esac`
+	s := newSandbox(t, coordBody)
+	for _, command := range []string{"acquire", "acquire", "release", "acquire"} {
+		out, stderr, code := s.run(nil, command, "key", "--json")
+		var receipt cliutil.Envelope
+		if err := json.Unmarshal([]byte(out), &receipt); err != nil || code != cliutil.ExitOK ||
+			!receipt.OK || (command == "acquire" && receipt.TaskID != "x-legacy") {
+			t.Fatalf("%s: exit %d, stdout=%s stderr=%s", command, code, out, stderr)
+		}
+	}
+	var updates []string
+	for _, call := range s.coordCalls() {
+		if strings.HasPrefix(call, "create ") {
+			t.Errorf("unexpected registry write: %s", call)
+		}
+		if strings.HasPrefix(call, "update ") {
+			updates = append(updates, call)
+		}
+	}
+	const claim = "update x-legacy --claim --json"
+	want := []string{claim, claim, "update x-legacy --status open --json", "update x-legacy --assignee  --json", claim}
+	if !slices.Equal(updates, want) {
+		t.Errorf("updates = %q, want %q", updates, want)
 	}
 }

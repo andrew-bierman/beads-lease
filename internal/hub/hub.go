@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 	"github.com/andrew-bierman/beads-lease/internal/config"
@@ -83,13 +85,16 @@ func (c *Client) run(args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", cliutil.WithReason(
-			cliutil.Internal("coord %s failed: %s", args[0], msg), "hub-failure")
+		return out.String(), hubFailure("coord %s failed: %s", args[0], msg)
 	}
 	return out.String(), nil
 }
 
-// List returns every issue in the hub.
+func hubFailure(format string, args ...any) *cliutil.E {
+	return cliutil.WithReason(cliutil.Internal(format, args...), "hub-failure")
+}
+
+// List returns the hub's default issue listing.
 func (c *Client) List() ([]Task, error) {
 	out, err := c.run("list", "--json")
 	if err != nil {
@@ -119,31 +124,49 @@ func (c *Client) Show(id string) (Task, error) {
 	return Task{}, cliutil.Internal("could not parse hub show output for %s", id)
 }
 
-// FindByTitle locates a task by exact (case-insensitive) title.
+// FindByTitle locates a unique task by case-insensitive title, including closed tasks.
 func (c *Client) FindByTitle(title string) (Task, bool, error) {
-	tasks, err := c.List()
+	out, err := c.run("list", "--all", "--limit", "0", "--json")
 	if err != nil {
 		return Task{}, false, err
 	}
-	for _, t := range tasks {
-		if strings.EqualFold(strings.TrimSpace(t.Title), title) {
-			return t, true, nil
-		}
+	var tasks []*Task
+	if err := json.Unmarshal([]byte(out), &tasks); err != nil {
+		return Task{}, false, hubFailure("could not parse hub list output: %v", err)
 	}
-	return Task{}, false, nil
-}
+	if tasks == nil {
+		return Task{}, false, hubFailure("could not parse hub list output: expected an array")
+	}
 
-// Create registers a new task and returns it.
-func (c *Client) Create(title, description string) (Task, error) {
-	out, err := c.run("create", "--title", title, "--description", description, "--json")
-	if err != nil {
-		return Task{}, err
+	var match Task
+	var ids []string
+	for _, task := range tasks {
+		if task == nil {
+			return Task{}, false, hubFailure("could not parse hub list output: expected a task object")
+		}
+		storedTitle := strings.TrimSpace(task.Title)
+		if storedTitle == "" {
+			return Task{}, false, hubFailure("hub task %q has a missing or empty title", task.ID)
+		}
+		if !strings.EqualFold(storedTitle, title) {
+			continue
+		}
+		if task.ID == "" || strings.HasPrefix(task.ID, "-") ||
+			strings.ContainsFunc(task.ID, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return Task{}, false, hubFailure("hub task matching title %q has an unusable task ID", title)
+		}
+		match = *task
+		ids = append(ids, task.ID)
 	}
-	var t Task
-	if json.Unmarshal([]byte(out), &t) != nil || t.ID == "" {
-		return Task{}, cliutil.Internal("could not create task %q", title)
+	switch len(ids) {
+	case 0:
+		return Task{}, false, nil
+	case 1:
+		return match, true, nil
+	default:
+		slices.Sort(ids)
+		return Task{}, false, hubFailure("ambiguous hub task title %q: matching task IDs: %s", title, strings.Join(ids, ", "))
 	}
-	return t, nil
 }
 
 // Claim atomically claims the task for BEADS_ACTOR (bd semantics: idempotent
