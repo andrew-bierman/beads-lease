@@ -1,11 +1,15 @@
 package lease
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 )
 
@@ -97,8 +101,65 @@ func TestDryRunReadOnlyContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-		if line != "list --json" {
+		if line != "list --all --limit 0 --json" {
 			t.Fatalf("dry-run invoked non-read command %q", line)
 		}
+	}
+}
+
+func TestResolveUsesCompleteRegistry(t *testing.T) {
+	tasks := make([]hub.Task, 125)
+	for i := range tasks {
+		tasks[i] = hub.Task{ID: fmt.Sprintf("bl-%d", i), Title: fmt.Sprintf("Resource lease: other-%d", i)}
+	}
+	// The requested title sorts beyond a default page, is closed, and uses
+	// a legacy spelling with a Unicode case-fold variant of K.
+	tasks = append(tasks, hub.Task{ID: "bl-legacy", Title: "  RESOURCE LEASE: KEY  ", Status: "closed"})
+	raw, err := json.Marshal(tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, logPath := writeFakeCoord(t, string(raw))
+	task, fresh, err := Resolve(c, Normalize("key"))
+	if err != nil || fresh || task.ID != "bl-legacy" || task.Status != "closed" {
+		t.Fatalf("Resolve(key) = (%+v, %v, %v), want the original closed record", task, fresh, err)
+	}
+	calls, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(calls)); got != "list --all --limit 0 --json" {
+		t.Errorf("coord calls = %q, want exactly one complete list", got)
+	}
+}
+
+func TestResolveRejectsInvalidRegistry(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, message string
+	}{
+		{"invalid JSON", "[", "could not parse hub list output"},
+		{"wrong JSON shape", "{}", "could not parse hub list output"},
+		{"null list", "null", "expected an array"},
+		{"null row", "[null]", "expected a task object"},
+		{"missing ID", "[{\"title\":\"Resource lease: key\"}]", "unusable task ID"},
+		{"blank ID", "[{\"id\":\" \",\"title\":\"Resource lease: key\"}]", "unusable task ID"},
+		{"flag instead of ID", "[{\"id\":\"--all\",\"title\":\"Resource lease: key\"}]", "unusable task ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, logPath := writeFakeCoord(t, tc.output)
+			_, _, err := Resolve(c, Normalize("key"))
+			var hubErr *cliutil.E
+			if !errors.As(err, &hubErr) || hubErr.Code != cliutil.ExitInternal ||
+				hubErr.Reason != "hub-failure" || !strings.Contains(hubErr.Msg, tc.message) {
+				t.Fatalf("Resolve(key) error = %v, want hub-failure containing %q", err, tc.message)
+			}
+			calls, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(calls)); got != "list --all --limit 0 --json" {
+				t.Errorf("coord calls = %q, want exactly one complete list", got)
+			}
+		})
 	}
 }

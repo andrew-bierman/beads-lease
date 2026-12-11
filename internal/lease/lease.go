@@ -111,7 +111,7 @@ func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Dur
 }
 
 // AcquireDryRun validates whether the caller could acquire r using only
-// read-only hub lookups (list --json). It returns the existing registry task
+// read-only hub lookups. It returns the existing registry task
 // when registered (zero value when unregistered) without creating, claiming,
 // noting, or polling.
 func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
