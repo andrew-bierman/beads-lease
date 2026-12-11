@@ -141,6 +141,8 @@ func TestResolveRejectsInvalidRegistry(t *testing.T) {
 		{"wrong JSON shape", "{}", "could not parse hub list output"},
 		{"null list", "null", "expected an array"},
 		{"null row", "[null]", "expected a task object"},
+		{"missing title", `[{"id":"bl-legacy"}]`, "missing or empty title"},
+		{"null title", `[{"id":"bl-legacy","title":null}]`, "missing or empty title"},
 		{"missing ID", "[{\"title\":\"Resource lease: key\"}]", "unusable task ID"},
 		{"blank ID", "[{\"id\":\" \",\"title\":\"Resource lease: key\"}]", "unusable task ID"},
 		{"flag instead of ID", "[{\"id\":\"--all\",\"title\":\"Resource lease: key\"}]", "unusable task ID"},

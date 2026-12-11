@@ -264,6 +264,56 @@ Failure (`acquire` contention) example:
   setup; several agents on one machine must set their own. Human clients and isolated callers must use their own
   distinct identity and **never reuse a fleet agent's identity**.
 
+### First registration on a shared hub
+
+Use the stock `agent-coordination/bin/coord` wrapper (qualified at
+`d4e00a1`), native Beads 1.3.4 build `7ef2fd05e`, and Dolt server 2.7.6.
+Every writer must reach the same writable TCP endpoint, database, and branch
+and use the same stable `issue_prefix`. Keep lookup, create, and claim on
+that route. Independently writable clones and branches cannot safely
+register resources through later Git sync.
+
+During the maintenance window, pause first registrations and run these
+checks through the configured wrapper in each writer workspace.
+
+```sh
+coord version --json
+coord dolt show --json
+coord sql 'SELECT DATABASE() AS database_name, ACTIVE_BRANCH() AS branch_name, DOLT_VERSION() AS dolt_version' --json
+coord config get issue_prefix --json
+```
+
+Confirm that each writer reports the same reachable, non-embedded Dolt host
+and port and the same database, branch, and prefix. Inspect any legacy
+duplicate titles using the task IDs in the ambiguity error
+(`coord show <id> --json`). Coordinate with the record owners and reconcile
+the duplicates by ID until the complete registry has one matching title.
+Keep existing unique task IDs.
+
+Set the marker in the authoritative database after verifying the route.
+Replace the example with the actual `host:port/database@branch` and read it
+back through each writer's wrapper.
+
+```sh
+coord config set lease.registry.authority 'hub.example:3307/leases@main'
+coord config get lease.registry.authority --json
+```
+
+Resume first registrations after all writers have upgraded and the shared-hub
+proof passes for the deployed versions. Before rollback, pause first
+registrations and run `coord config unset lease.registry.authority`.
+Older binaries ignore this marker and can create a second task for a title,
+so keep the pause in place while mixed-version writers are active. Preserve
+the authoritative database and existing task IDs through the cutover.
+
+The opt-in proof uses the pinned `bd` and `dolt` on `PATH` and starts a
+throwaway loopback server. Set `BEADS_LEASE_TEST_COORD` to the stock wrapper
+path if it lives outside `~/Code/agent-coordination/bin/coord`.
+
+```sh
+BEADS_LEASE_TEST_REAL_HUB=1 go test -run '^TestSharedHubFirstRegistration$' -count=1 -v .
+```
+
 ## What was copied from worklease — and what wasn't
 
 [worklease](https://github.com/brettinternet/worklease) is the design
