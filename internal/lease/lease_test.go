@@ -1,17 +1,147 @@
 package lease
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 )
+
+func TestAcquireWaitDeadlinePolling(t *testing.T) {
+	const list = "list --all --limit 0 --json"
+	const sync = "sync --json"
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		releaseAt int
+		expireAt  int
+		wantPolls int
+		wantCalls []string
+	}{
+		{"release before expiration", "", 1, 0, 1, []string{list, list, "update x-slot --claim --json", "show x-slot --json", "note x-slot reserved ~1m by agent-a"}},
+		{"release after expiration", "", 1, 1, 1, []string{list}},
+		{"sync on sixth poll", "release-on-sync", 0, 0, 6, []string{list, list, list, list, list, list, sync, list, "update x-slot --claim --json", "show x-slot --json", "note x-slot reserved ~1m by agent-a"}},
+		{"expiration on sixth poll", "", 0, 6, 6, []string{list, list, list, list, list, list}},
+		{"stalled poll", "stall-poll", 0, 0, 1, []string{list, list}},
+		{"stalled sync", "stall-sync", 0, 0, 6, []string{list, list, list, list, list, list, sync}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BEADS_ACTOR", "agent-a")
+			t.Setenv("TEST_MODE", tc.mode)
+			dir := t.TempDir()
+			t.Setenv("TEST_STATE", dir)
+			wrapper := filepath.Join(dir, "coord")
+			const body = `#!/bin/sh
+set -eu
+echo "$*" >> "$TEST_STATE/log"
+case "$1" in
+  list)
+    if [ "$TEST_MODE" = stall-poll ] && [ -f "$TEST_STATE/observed" ]; then
+      : > "$TEST_STATE/stalled"
+      exec sleep 5
+    fi
+    : > "$TEST_STATE/observed"
+    if [ -f "$TEST_STATE/released" ]; then
+      echo '[{"id":"x-slot","title":"Resource lease: slot","status":"open"}]'
+    else
+      echo '[{"id":"x-slot","title":"Resource lease: slot","status":"in_progress","assignee":"agent-b","lease_expires_at":"2099-01-01T00:00:00Z"}]'
+    fi ;;
+  sync)
+    if [ "$TEST_MODE" = stall-sync ]; then
+      : > "$TEST_STATE/stalled"
+      exec sleep 5
+    fi
+    : > "$TEST_STATE/released"
+    exit 18 ;;
+  update) [ -f "$TEST_STATE/released" ]; : > "$TEST_STATE/claimed" ;;
+  show) echo '{"id":"x-slot","status":"in_progress","assignee":"agent-a"}' ;;
+  note) ;;
+  *) exit 99 ;;
+esac
+`
+			if err := os.WriteFile(wrapper, []byte(body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+			defer cancel()
+			polls := 0
+			start := time.Now()
+			task, err := acquire(ctx, &hub.Client{Coord: wrapper}, Normalize("slot"), time.Minute, "", func(ctx context.Context) bool {
+				polls++
+				if polls == tc.expireAt {
+					<-ctx.Done()
+				}
+				if polls == tc.releaseAt {
+					if err := os.WriteFile(filepath.Join(dir, "released"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Let acquire check the absolute deadline even when the poll wins.
+				return true
+			})
+			if elapsed := time.Since(start); elapsed >= 3*time.Second {
+				t.Fatalf("acquire took %s with a 750ms budget", elapsed)
+			}
+			if polls != tc.wantPolls {
+				t.Errorf("poll count = %d, want %d", polls, tc.wantPolls)
+			}
+			if tc.name == "release before expiration" || tc.mode == "release-on-sync" {
+				if err != nil || task.ID != "x-slot" || Holder(task) != "agent-a" {
+					t.Fatalf("acquire after release = (%+v, %v)", task, err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "claimed")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var e *cliutil.E
+				if !errors.As(err, &e) || e.Reason != "already-claimed" ||
+					!strings.Contains(e.Msg, "agent-b (expires in ") {
+					t.Fatalf("acquire error = %v, want last observed holder and expiry", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "claimed")); !os.IsNotExist(err) {
+					t.Fatalf("claim marker after expiration: %v", err)
+				}
+			}
+			if strings.HasPrefix(tc.mode, "stall-") {
+				if _, err := os.Stat(filepath.Join(dir, "stalled")); err != nil {
+					t.Fatalf("stall did not start: %v", err)
+				}
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls := strings.Split(strings.TrimSpace(string(raw)), "\n"); !slices.Equal(calls, tc.wantCalls) {
+				t.Errorf("coord calls = %q, want %q", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestAcquireWaitDeadlineFreeAtClaimBoundary(t *testing.T) {
+	c, logPath := writeFakeCoord(t, "[]")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := claimResolved(ctx, c, Normalize("slot"), hub.Task{ID: "x-slot", Status: "open"}, time.Minute, "agent-a", "")
+	var e *cliutil.E
+	if !errors.As(err, &e) || e.Code != cliutil.ExitInternal || e.Reason != "hub-failure" ||
+		!strings.Contains(e.Msg, "before command start") {
+		t.Fatalf("expired claim for free task = %v, want pre-claim hub failure", err)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("claim reached wrapper after deadline: %v", err)
+	}
+}
 
 func TestNormalize(t *testing.T) {
 	for _, in := range []string{"cpu-q", "resource:cpu-q", " resource:cpu-q "} {
