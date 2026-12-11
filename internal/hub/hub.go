@@ -144,7 +144,11 @@ func (c *Client) FindByTitle(title string) (Task, bool, error) {
 		if task == nil {
 			return Task{}, false, hubFailure("could not parse hub list output: expected a task object")
 		}
-		if !strings.EqualFold(strings.TrimSpace(task.Title), title) {
+		storedTitle := strings.TrimSpace(task.Title)
+		if storedTitle == "" {
+			return Task{}, false, hubFailure("hub task %q has a missing or empty title", task.ID)
+		}
+		if !strings.EqualFold(storedTitle, title) {
 			continue
 		}
 		if task.ID == "" || strings.HasPrefix(task.ID, "-") ||
