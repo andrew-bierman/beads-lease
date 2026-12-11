@@ -59,11 +59,7 @@ func Resolve(c *hub.Client, r Ref) (hub.Task, bool, error) {
 	if err != nil || found {
 		return t, false, err
 	}
-	created, err := c.Create(r.Title(), hub.Describe(r.Key))
-	if err != nil {
-		return hub.Task{}, false, err
-	}
-	return created, true, nil
+	return c.Register(r.Title(), hub.Describe(r.Key))
 }
 
 // Acquire claims the resource, waiting up to `wait` (0 = refuse immediately).
