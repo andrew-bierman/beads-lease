@@ -3,6 +3,8 @@
 package lease
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -57,23 +59,43 @@ func ExpirySuffix(t hub.Task) string {
 
 // Resolve finds the registry task or registers it.
 func Resolve(c *hub.Client, r Ref) (hub.Task, bool, error) {
-	t, found, err := c.FindByTitle(r.Title())
+	return resolve(context.Background(), c, r)
+}
+
+func resolve(ctx context.Context, c *hub.Client, r Ref) (hub.Task, bool, error) {
+	t, found, err := c.FindByTitleContext(ctx, r.Title())
 	if err != nil || found {
 		return t, false, err
 	}
-	return c.Register(r.Title(), hub.Describe(r.Key))
+	return c.RegisterContext(ctx, r.Title(), hub.Describe(r.Key))
 }
 
-// Acquire claims the resource, waiting up to `wait` (0 = refuse immediately).
+// Acquire claims the resource within wait when positive. With zero wait it
+// makes one immediate attempt without an acquisition deadline.
 // bd's claim carries a real lease TTL configured by bd itself; `ttl` is the
 // advisory intended hold time recorded in the task note.
 func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Duration) (hub.Task, error) {
+	ctx := context.Background()
+	if wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	return acquire(ctx, c, r, ttl, note, waitForAcquirePoll)
+}
+
+func acquire(ctx context.Context, c *hub.Client, r Ref, ttl time.Duration, note string, waitForPoll func(context.Context) bool) (hub.Task, error) {
 	actor := hub.Actor()
-	deadline := time.Now().Add(wait)
-	polls := 0
-	for {
-		t, fresh, err := Resolve(c, r)
+	var lastBusy hub.Task
+	for polls := 1; ; polls++ {
+		t, fresh, err := resolve(ctx, c, r)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				if lastBusy.ID != "" {
+					return hub.Task{}, busyClaim(r, lastBusy)
+				}
+				return hub.Task{}, acquisitionHubFailure(r, err)
+			}
 			return hub.Task{}, err
 		}
 		if t.Status == "closed" {
@@ -82,33 +104,74 @@ func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Dur
 		if fresh {
 			fmt.Fprintf(os.Stderr, "registered resource:%s (task %s)\n", r.Key, t.ID)
 		}
-		h := Holder(t)
-		if !Held(t) || h == actor {
-			if err := c.Claim(t.ID); err != nil {
-				return hub.Task{}, cliutil.Contention(
-					"resource:%s: claim failed (held by %s?)", r.Key, orNobody(h))
-			}
-			freshT, err := c.Show(t.ID)
-			if err != nil {
-				freshT = t
-			}
-			c.Note(t.ID, fmt.Sprintf("reserved ~%s by %s%s",
-				cliutil.Human(ttl), actor, noteSuffix(note)))
-			return freshT, nil
+		if !Held(t) || Holder(t) == actor {
+			return claimResolved(ctx, c, r, t, ttl, actor, note)
 		}
-		if wait <= 0 || time.Now().After(deadline) {
-			return hub.Task{}, cliutil.Contention(
-				"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
-				r.Key, h, ExpirySuffix(t), r.Key)
+		lastBusy = t
+		if ctx.Done() == nil || !waitForPoll(ctx) || acquisitionExpired(ctx) {
+			return hub.Task{}, busyClaim(r, t)
 		}
-		// Wait loop: re-check the local clone every 5s; git-sync the hub
-		// every 30s so cross-machine claims become visible.
-		time.Sleep(5 * time.Second)
-		polls++
+		// Sync before every sixth local poll so remote releases become visible.
 		if polls%6 == 0 {
-			_ = c.Sync()
+			if err := c.SyncContext(ctx); errors.Is(err, context.DeadlineExceeded) || acquisitionExpired(ctx) {
+				return hub.Task{}, busyClaim(r, t)
+			}
 		}
 	}
+}
+
+func waitForAcquirePoll(ctx context.Context) bool {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func acquisitionExpired(ctx context.Context) bool {
+	deadline, timed := ctx.Deadline()
+	return timed && !time.Now().Before(deadline)
+}
+
+func claimResolved(ctx context.Context, c *hub.Client, r Ref, t hub.Task, ttl time.Duration, actor, note string) (hub.Task, error) {
+	if err := c.ClaimContext(ctx, t.ID); err != nil {
+		var deadline *hub.DeadlineError
+		if errors.As(err, &deadline) {
+			if deadline.Started {
+				return hub.Task{}, cliutil.WithReason(cliutil.Internal(
+					"resource:%s: acquisition deadline exceeded before claim confirmation. The write may have taken effect. Refresh the hub view if needed, then recheck ownership with beads-lease status %s before retrying.",
+					r.Key, r.Key), "claim-unconfirmed")
+			}
+			return hub.Task{}, acquisitionHubFailure(r, err)
+		}
+		return hub.Task{}, cliutil.Contention(
+			"resource:%s: claim failed (held by %s?)", r.Key, orNobody(Holder(t)))
+	}
+
+	confirmed := t
+	if !acquisitionExpired(ctx) {
+		if shown, err := c.ShowContext(ctx, t.ID); err == nil && shown.ID != "" {
+			confirmed = shown
+		}
+	}
+	if !acquisitionExpired(ctx) {
+		_ = c.NoteContext(ctx, t.ID, fmt.Sprintf("reserved ~%s by %s%s",
+			cliutil.Human(ttl), actor, noteSuffix(note)))
+	}
+	return confirmed, nil
+}
+
+func acquisitionHubFailure(r Ref, err error) *cliutil.E {
+	return cliutil.WithReason(cliutil.Internal("resource:%s: %v", r.Key, err), "hub-failure")
+}
+
+func busyClaim(r Ref, t hub.Task) *cliutil.E {
+	return cliutil.Contention(
+		"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
+		r.Key, Holder(t), ExpirySuffix(t), r.Key)
 }
 
 // AcquireDryRun validates whether the caller could acquire r using only
@@ -125,9 +188,7 @@ func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
 		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.Key, t.ID)
 	}
 	if found && Held(t) && Holder(t) != actor {
-		return hub.Task{}, true, cliutil.Contention(
-			"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
-			r.Key, Holder(t), ExpirySuffix(t), r.Key)
+		return hub.Task{}, true, busyClaim(r, t)
 	}
 	return t, found, nil
 }
