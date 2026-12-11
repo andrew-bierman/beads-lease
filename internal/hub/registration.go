@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -30,16 +32,28 @@ var (
 // Register creates a task at its deterministic ID and confirms it before a
 // caller can claim it. An uncertain create can recover the same persisted task.
 func (c *Client) Register(title, description string) (Task, bool, error) {
+	return c.RegisterContext(context.Background(), title, description)
+}
+
+// RegisterContext creates and confirms a registry task within the context budget.
+func (c *Client) RegisterContext(ctx context.Context, title, description string) (Task, bool, error) {
 	if title == "" || title != strings.TrimSpace(title) || !utf8.ValidString(title) || strings.ContainsRune(title, 0) {
 		return Task{}, false, hubFailure("lease task title %q cannot round-trip through the registry lookup; check the resource and titlePrefix", title)
 	}
-	prefix, err := c.verifiedRegistryPrefix()
+	prefix, err := c.verifiedRegistryPrefix(ctx)
 	if err != nil {
 		return Task{}, false, err
 	}
 
 	id := registryID(prefix, title)
-	out, createErr := c.run("create", "--id", id, "--title", title, "--description", description, "--type", "task", "--json")
+	out, createStarted, createErr := c.runContext(ctx, "create", "create", "--id", id, "--title", title, "--description", description, "--type", "task", "--json")
+	if errors.Is(createErr, context.DeadlineExceeded) || errors.Is(createErr, context.Canceled) {
+		if createStarted {
+			createErr = fmt.Errorf("registration for %q (%s) may persist: %w", title, id, createErr)
+		}
+		return Task{}, false, createErr
+	}
+
 	prefixMismatch := false
 	var receipt struct{ ID string }
 	switch {
@@ -60,8 +74,11 @@ func (c *Client) Register(title, description string) (Task, bool, error) {
 		createErr = hubFailure("coord create returned task %s for %q; expected %s", receipt.ID, title, id)
 	}
 
-	task, found, err := c.FindByTitle(title)
+	task, found, err := c.FindByTitleContext(ctx, title)
 	if err != nil {
+		if createStarted && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			err = fmt.Errorf("registration for %q (%s) may persist: could not confirm create: %w", title, id, err)
+		}
 		return Task{}, false, err
 	}
 	if found && task.ID != id {
@@ -79,12 +96,12 @@ func (c *Client) Register(title, description string) (Task, bool, error) {
 	return task, createErr == nil, nil
 }
 
-func (c *Client) verifiedRegistryPrefix() (string, error) {
+func (c *Client) verifiedRegistryPrefix(ctx context.Context) (string, error) {
 	var native struct {
 		Version string `json:"version"`
 		Build   string `json:"build"`
 	}
-	if err := c.registryProbe(&native, "version", "--json"); err != nil {
+	if err := c.registryProbe(ctx, &native, "version", "--json"); err != nil {
 		return "", err
 	}
 	if native.Version != registryBeadsVersion || native.Build != registryBeadsBuild {
@@ -101,7 +118,7 @@ func (c *Client) verifiedRegistryPrefix() (string, error) {
 		Port         int    `json:"port"`
 		Socket       string `json:"socket"`
 	}
-	if err := c.registryProbe(&dolt, "dolt", "show", "--json"); err != nil {
+	if err := c.registryProbe(ctx, &dolt, "dolt", "show", "--json"); err != nil {
 		return "", err
 	}
 	if dolt.Backend != "dolt" || dolt.Embedded == nil || *dolt.Embedded {
@@ -117,7 +134,7 @@ func (c *Client) verifiedRegistryPrefix() (string, error) {
 		Branch   string `json:"branch_name"`
 		Version  string `json:"dolt_version"`
 	}
-	if err := c.registryProbe(&rows, "sql", registryProbeSQL, "--json"); err != nil {
+	if err := c.registryProbe(ctx, &rows, "sql", registryProbeSQL, "--json"); err != nil {
 		return "", err
 	}
 	if len(rows) != 1 || !validAuthorityName(rows[0].Database) || strings.Contains(rows[0].Database, "/") ||
@@ -132,7 +149,7 @@ func (c *Client) verifiedRegistryPrefix() (string, error) {
 		return "", hubFailure("new lease registration requires Dolt server %s; coord sql reported %q", registryDoltVersion, route.Version)
 	}
 
-	authority, err := c.registrySetting(registryAuthorityKey)
+	authority, err := c.registrySetting(ctx, registryAuthorityKey)
 	if err != nil {
 		return "", err
 	}
@@ -142,7 +159,7 @@ func (c *Client) verifiedRegistryPrefix() (string, error) {
 		return "", hubFailure("lease.registry.authority is %q; expected %q for the verified Dolt route", authority, expected)
 	}
 
-	prefix, err := c.registrySetting("issue_prefix")
+	prefix, err := c.registrySetting(ctx, "issue_prefix")
 	if err != nil {
 		return "", err
 	}
@@ -152,9 +169,12 @@ func (c *Client) verifiedRegistryPrefix() (string, error) {
 	return prefix, nil
 }
 
-func (c *Client) registryProbe(result any, args ...string) error {
-	out, err := c.run(args...)
+func (c *Client) registryProbe(ctx context.Context, result any, args ...string) error {
+	out, _, err := c.runContext(ctx, args[0], args...)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return fmt.Errorf("could not qualify lease registry with coord %s: %w", strings.Join(args, " "), err)
+		}
 		return hubFailure("could not qualify lease registry with coord %s: %v", strings.Join(args, " "), err)
 	}
 	if err := json.Unmarshal([]byte(out), result); err != nil {
@@ -163,12 +183,12 @@ func (c *Client) registryProbe(result any, args ...string) error {
 	return nil
 }
 
-func (c *Client) registrySetting(key string) (string, error) {
+func (c *Client) registrySetting(ctx context.Context, key string) (string, error) {
 	var setting struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	}
-	if err := c.registryProbe(&setting, "config", "get", key, "--json"); err != nil {
+	if err := c.registryProbe(ctx, &setting, "config", "get", key, "--json"); err != nil {
 		return "", err
 	}
 	if setting.Key != key || setting.Value == "" {

@@ -191,7 +191,7 @@ func childExitCode(c *exec.Cmd) int {
 func init() {
 	runCmd.Flags().StringVarP(&runResource, "resource", "r", "", "resource name (or pass positionally)")
 	runCmd.Flags().StringVarP(&runTTL, "ttl", "t", "", "advisory hold time (default: config defaultTTL)")
-	runCmd.Flags().StringVarP(&runWait, "wait", "w", "0s", "wait up to this for a busy resource (e.g. 2m)")
+	runCmd.Flags().StringVarP(&runWait, "wait", "w", "0s", "acquisition time limit (e.g. 2m, or 0 for one immediate attempt)")
 	runCmd.Flags().StringVarP(&runNote, "note", "m", "", "why you hold it")
 	runCmd.Flags().BoolVar(&runPriority, "low-priority", false,
 		"run the command deprioritized (nice 10 on Linux, taskpolicy -c utility on macOS); opt-in, never the default")

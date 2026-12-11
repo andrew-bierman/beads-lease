@@ -4,8 +4,10 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -76,18 +78,118 @@ func New() (*Client, error) {
 // is always accepted as a fallback).
 func Actor() string { return config.Load().Actor() }
 
-func (c *Client) run(args ...string) (string, error) {
-	cmd := exec.Command(c.Coord, args...)
-	var out, errb strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return out.String(), hubFailure("coord %s failed: %s", args[0], msg)
+// DeadlineError identifies a coord operation that did not complete in time.
+type DeadlineError struct {
+	Operation string
+	Started   bool
+}
+
+func (e *DeadlineError) Error() string {
+	if e.Started {
+		return fmt.Sprintf("coord %s: acquisition deadline exceeded while waiting for the command", e.Operation)
 	}
-	return out.String(), nil
+	return fmt.Sprintf("coord %s: acquisition deadline exceeded before command start", e.Operation)
+}
+
+func (e *DeadlineError) Unwrap() error { return context.DeadlineExceeded }
+
+const maxOutputDrain = 25 * time.Millisecond
+
+func (c *Client) run(args ...string) (string, error) {
+	out, _, err := c.runContext(context.Background(), args[0], args...)
+	return out, err
+}
+
+func (c *Client) runContext(ctx context.Context, operation string, args ...string) (string, bool, error) {
+	cmd := exec.CommandContext(ctx, c.Coord, args...)
+	var out, errb strings.Builder
+	var claimStderr, claimStderrWriter *os.File
+	if operation == "claim" && ctx.Done() != nil {
+		// A claim is confirmed by the wrapper's exit status. Give it a
+		// file descriptor directly so Wait never drains descendant output.
+		// Stdout is unused. Capture stderr separately for a failed claim.
+		var err error
+		claimStderr, claimStderrWriter, err = os.Pipe()
+		if err != nil {
+			return "", false, coordFailure(args[0], "", err)
+		}
+		defer claimStderr.Close()
+		defer claimStderrWriter.Close()
+		cmd.Stderr = claimStderrWriter
+	} else {
+		cmd.Stdout, cmd.Stderr = &out, &errb
+	}
+	if ctx.Done() != nil {
+		cmd.WaitDelay = maxOutputDrain
+	}
+	deadline, timed := ctx.Deadline()
+	if err := ctx.Err(); err != nil {
+		return "", false, commandContextError(operation, false, err)
+	}
+	if timed {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", false, &DeadlineError{Operation: operation}
+		}
+		cmd.WaitDelay = min(maxOutputDrain, remaining)
+	}
+
+	if err := cmd.Start(); err != nil {
+		if timed && !time.Now().Before(deadline) {
+			return "", false, &DeadlineError{Operation: operation}
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, commandContextError(operation, false, ctxErr)
+		}
+		return "", false, coordFailure(args[0], "", err)
+	}
+	var claimDiagnostic chan string
+	if claimStderr != nil {
+		claimStderrWriter.Close()
+		claimDiagnostic = make(chan string, 1)
+		go func() {
+			diagnostic, _ := io.ReadAll(claimStderr)
+			claimDiagnostic <- string(diagnostic)
+		}()
+	}
+	err := cmd.Wait()
+	if timed && !time.Now().Before(deadline) {
+		return out.String(), true, &DeadlineError{Operation: operation, Started: true}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return out.String(), true, commandContextError(operation, true, ctxErr)
+	}
+
+	if err != nil {
+		diagnostic := errb.String()
+		if claimStderr != nil {
+			drainUntil := time.Now().Add(maxOutputDrain)
+			if timed && deadline.Before(drainUntil) {
+				drainUntil = deadline
+			}
+			if claimStderr.SetReadDeadline(drainUntil) != nil {
+				claimStderr.Close()
+			}
+			diagnostic = <-claimDiagnostic
+		}
+		return out.String(), true, coordFailure(args[0], diagnostic, err)
+	}
+	return out.String(), true, nil
+}
+
+func commandContextError(operation string, started bool, err error) error {
+	if err == context.DeadlineExceeded {
+		return &DeadlineError{Operation: operation, Started: started}
+	}
+	return fmt.Errorf("coord %s: %w", operation, err)
+}
+
+func coordFailure(command, stderr string, err error) *cliutil.E {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = err.Error()
+	}
+	return hubFailure("coord %s failed: %s", command, msg)
 }
 
 func hubFailure(format string, args ...any) *cliutil.E {
@@ -109,7 +211,12 @@ func (c *Client) List() ([]Task, error) {
 
 // Show returns one issue, tolerating both bd shapes (object and array).
 func (c *Client) Show(id string) (Task, error) {
-	out, err := c.run("show", id, "--json")
+	return c.ShowContext(context.Background(), id)
+}
+
+// ShowContext returns one issue within the context budget.
+func (c *Client) ShowContext(ctx context.Context, id string) (Task, error) {
+	out, _, err := c.runContext(ctx, "show", "show", id, "--json")
 	if err != nil {
 		return Task{}, err
 	}
@@ -126,7 +233,12 @@ func (c *Client) Show(id string) (Task, error) {
 
 // FindByTitle locates a unique task by case-insensitive title, including closed tasks.
 func (c *Client) FindByTitle(title string) (Task, bool, error) {
-	out, err := c.run("list", "--all", "--limit", "0", "--json")
+	return c.FindByTitleContext(context.Background(), title)
+}
+
+// FindByTitleContext locates a unique task within the context budget.
+func (c *Client) FindByTitleContext(ctx context.Context, title string) (Task, bool, error) {
+	out, _, err := c.runContext(ctx, "list", "list", "--all", "--limit", "0", "--json")
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -172,13 +284,24 @@ func (c *Client) FindByTitle(title string) (Task, bool, error) {
 // Claim atomically claims the task for BEADS_ACTOR (bd semantics: idempotent
 // when the holder is you).
 func (c *Client) Claim(id string) error {
-	_, err := c.run("update", id, "--claim", "--json")
+	return c.ClaimContext(context.Background(), id)
+}
+
+// ClaimContext claims the task within the context budget.
+func (c *Client) ClaimContext(ctx context.Context, id string) error {
+	_, _, err := c.runContext(ctx, "claim", "update", id, "--claim", "--json")
 	return err
 }
 
 // Note appends a provenance line (best effort; never fails a command).
 func (c *Client) Note(id, text string) {
-	_, _ = c.run("note", id, text)
+	_ = c.NoteContext(context.Background(), id, text)
+}
+
+// NoteContext appends a provenance line within the context budget.
+func (c *Client) NoteContext(ctx context.Context, id, text string) error {
+	_, _, err := c.runContext(ctx, "note", "note", id, text)
+	return err
 }
 
 // Reopen clears both status and assignee. bd's `--status open` alone leaves
@@ -197,7 +320,12 @@ func (c *Client) Heartbeat(id string) error {
 
 // Sync git-round-trips the hub so cross-machine claims become visible.
 func (c *Client) Sync() error {
-	_, err := c.run("sync", "--json")
+	return c.SyncContext(context.Background())
+}
+
+// SyncContext refreshes the hub within the context budget.
+func (c *Client) SyncContext(ctx context.Context) error {
+	_, _, err := c.runContext(ctx, "sync", "sync", "--json")
 	return err
 }
 

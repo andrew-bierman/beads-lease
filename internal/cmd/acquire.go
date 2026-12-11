@@ -95,7 +95,7 @@ var acquireCmd = &cobra.Command{
 func init() {
 	acquireCmd.Flags().StringVarP(&acquireResource, "resource", "r", "", "resource name (or pass positionally)")
 	acquireCmd.Flags().StringVarP(&acquireTTL, "ttl", "t", "", "advisory hold time (default: config defaultTTL)")
-	acquireCmd.Flags().StringVarP(&acquireWait, "wait", "w", "0s", "wait up to this for a busy resource (e.g. 2m)")
+	acquireCmd.Flags().StringVarP(&acquireWait, "wait", "w", "0s", "time limit for acquiring a lease (e.g. 2m, or 0 for one immediate attempt). Dry-run makes one lookup with no wait deadline")
 	acquireCmd.Flags().StringVarP(&acquireNote, "note", "m", "", "why you hold it")
 	acquireCmd.Flags().BoolVar(&acquireDryRun, "dry-run", false, "preview the acquire without modifying the hub")
 }
