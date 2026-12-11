@@ -221,6 +221,64 @@ func TestSharedHubFirstRegistration(t *testing.T) {
 	}
 	assertPersisted(clients[1], lostResource, lostID, first.actor)
 	t.Logf("race: %s won, %s contended and reacquired %s after release; lost receipt: recovered and reused %s", winner.actor, loser.actor, id, lostID)
+
+	t.Run("legacy duplicates stay unchanged", func(t *testing.T) {
+		const resource = "legacy-duplicate"
+		const heldID, closedID = "proof-duplicate-a", "proof-duplicate-b"
+		const heldNote, closedNote = "Keep the active claim note", "Keep the closed record note"
+		run := func(args ...string) string {
+			t.Helper()
+			return runSharedHubCommand(t, first.dir, first.env, first.coord, args...)
+		}
+		run("create", "--id", heldID, "--title", "Resource lease: "+resource, "--type", "task", "--json")
+		run("create", "--id", closedID, "--title", "RESOURCE LEASE: LEGACY-DUPLICATE", "--type", "task", "--json")
+		run("update", heldID, "--claim", "--json")
+		run("note", heldID, heldNote)
+		run("note", closedID, closedNote)
+		run("close", closedID, "--json")
+
+		snapshot := func() [3]string {
+			return [3]string{
+				run("list", "--all", "--limit", "0", "--json"),
+				run("show", heldID, "--json"),
+				run("show", closedID, "--json"),
+			}
+		}
+		before := snapshot()
+		var tasks []hub.Task
+		if err := json.Unmarshal([]byte(before[0]), &tasks); err != nil {
+			t.Fatalf("parse registry listing: %v (%s)", err, before[0])
+		}
+		matches := make(map[string]hub.Task)
+		for _, task := range tasks {
+			if strings.EqualFold(strings.TrimSpace(task.Title), "Resource lease: "+resource) {
+				matches[task.ID] = task
+			}
+		}
+		if len(matches) != 2 || matches[heldID].Status != "in_progress" ||
+			matches[heldID].Holder() != first.actor || matches[closedID].Status != "closed" {
+			t.Fatalf("expected one held and one closed legacy match, got %+v", matches)
+		}
+		if !strings.Contains(before[1], heldNote) || !strings.Contains(before[2], closedNote) {
+			t.Fatalf("legacy notes missing from detailed snapshots: %q, %q", before[1], before[2])
+		}
+
+		blocked := cli(first, "", "acquire", resource)
+		if blocked.err != nil || blocked.exit != cliutil.ExitInternal || blocked.receipt.OK ||
+			blocked.receipt.Error == nil || blocked.receipt.Error.Reason != "hub-failure" ||
+			!strings.Contains(blocked.receipt.Error.Message, "ambiguous") ||
+			!strings.Contains(blocked.receipt.Error.Message, heldID+", "+closedID) {
+			t.Fatalf("expected duplicate refusal, got exit %d, err=%v, stdout=%s stderr=%s",
+				blocked.exit, blocked.err, blocked.stdout, blocked.stderr)
+		}
+
+		after := snapshot()
+		for i, name := range []string{"registry listing", heldID, closedID} {
+			if before[i] != after[i] {
+				t.Errorf("%s changed during acquire:\nbefore: %s\nafter: %s", name, before[i], after[i])
+			}
+		}
+	})
 }
 
 func runSharedHubCommand(t *testing.T, dir string, env []string, name string, args ...string) string {

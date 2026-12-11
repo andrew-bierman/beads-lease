@@ -38,6 +38,8 @@ func Holder(t hub.Task) string { return t.Holder() }
 // Held reports a live claim: assigned AND in_progress.
 func Held(t hub.Task) bool { return Holder(t) != "" && t.Status == "in_progress" }
 
+const closedRegistryTask = "resource:%s: registry task %s is closed"
+
 func noteSuffix(note string) string {
 	if strings.TrimSpace(note) == "" {
 		return ""
@@ -73,6 +75,9 @@ func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Dur
 		t, fresh, err := Resolve(c, r)
 		if err != nil {
 			return hub.Task{}, err
+		}
+		if t.Status == "closed" {
+			return hub.Task{}, cliutil.Contention(closedRegistryTask, r.Key, t.ID)
 		}
 		if fresh {
 			fmt.Fprintf(os.Stderr, "registered resource:%s (task %s)\n", r.Key, t.ID)
@@ -116,6 +121,9 @@ func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
 	if err != nil {
 		return hub.Task{}, false, err
 	}
+	if found && t.Status == "closed" {
+		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.Key, t.ID)
+	}
 	if found && Held(t) && Holder(t) != actor {
 		return hub.Task{}, true, cliutil.Contention(
 			"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
@@ -131,6 +139,9 @@ func requireOwnedClaim(c *hub.Client, r Ref, unregisteredDetail string) (hub.Tas
 	}
 	if !found {
 		return hub.Task{}, cliutil.NotYours("resource:%s: %s", r.Key, unregisteredDetail)
+	}
+	if t.Status == "closed" {
+		return hub.Task{}, cliutil.NotYours(closedRegistryTask, r.Key, t.ID)
 	}
 	h := Holder(t)
 	if h != hub.Actor() {

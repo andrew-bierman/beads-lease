@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 )
@@ -55,7 +57,10 @@ func newSandbox(t *testing.T, coordBody string) *sandbox {
 
 func (s *sandbox) run(extraEnv map[string]string, args ...string) (stdout, stderr string, code int) {
 	s.t.Helper()
-	cmd := exec.Command(binPath, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = s.dir
 	env := map[string]string{
 		"HOME": s.home, "XDG_CONFIG_HOME": filepath.Join(s.home, ".config"), "PATH": "/usr/bin:/bin",
@@ -72,6 +77,9 @@ func (s *sandbox) run(extraEnv map[string]string, args ...string) (stdout, stder
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		s.t.Fatalf("%v: %v", args, ctx.Err())
+	}
 	if ee, ok := err.(*exec.ExitError); ok {
 		code = ee.ExitCode()
 	} else if err != nil {
@@ -335,7 +343,11 @@ exit 99`
 
 	assertJSON := func(args []string, wantCode int, wantOK bool, wantOp, wantRes, wantErrReason string) map[string]any {
 		t.Helper()
+		n := len(s.coordCalls())
 		out, stderr, code := s.run(nil, args...)
+		if calls := s.coordCalls()[n:]; !slices.Equal(calls, []string{"list --all --limit 0 --json"}) {
+			t.Errorf("%v: coord calls = %q, want exactly one complete list", args, calls)
+		}
 		if code != wantCode {
 			t.Fatalf("%v: code=%d want %d; stdout=%s stderr=%s", args, code, wantCode, out, stderr)
 		}
@@ -367,16 +379,16 @@ exit 99`
 		return env
 	}
 
-	// acquire --dry-run --json: free, unregistered, and contended
-	env := assertJSON([]string{"acquire", "free-slot", "--dry-run", "--json"}, 0, true, "acquire", "resource:free-slot", "")
-	if env["task"] != "x-free" || env["holder"] != "test-actor" {
+	// The sandbox deadline is shorter than --wait, so each preview must return promptly.
+	env := assertJSON([]string{"acquire", "free-slot", "--wait", "30s", "--dry-run", "--json"}, 0, true, "acquire", "resource:free-slot", "")
+	if env["found"] != true || env["task"] != "x-free" || env["holder"] != "test-actor" {
 		t.Errorf("acquire free-slot envelope = %v", env)
 	}
-	env = assertJSON([]string{"acquire", "new-slot", "--dry-run", "--json"}, 0, true, "acquire", "resource:new-slot", "")
-	if _, hasTask := env["task"]; hasTask || env["holder"] != "test-actor" {
+	env = assertJSON([]string{"acquire", "new-slot", "--wait", "30s", "--dry-run", "--json"}, 0, true, "acquire", "resource:new-slot", "")
+	if _, hasTask := env["task"]; hasTask || env["found"] != false || env["holder"] != "test-actor" {
 		t.Errorf("acquire new-slot envelope = %v", env)
 	}
-	assertJSON([]string{"acquire", "busy-slot", "-w", "30s", "--dry-run", "--json"}, 2, false, "", "", "already-claimed")
+	assertJSON([]string{"acquire", "busy-slot", "--wait", "30s", "--dry-run", "--json"}, 2, false, "", "", "already-claimed")
 
 	// release --dry-run --json: owned and not-owned
 	assertJSON([]string{"release", "owned-slot", "-m", "done", "--dry-run", "--json"}, 0, true, "release", "resource:owned-slot", "")
@@ -511,6 +523,9 @@ esac`
 			args := []string{tc.command, "key", "--json"}
 			if tc.dryRun {
 				args = append(args, "--dry-run")
+				if tc.command == "acquire" {
+					args = append(args, "--wait", "30s")
+				}
 			}
 			out, stderr, code := s.run(nil, args...)
 			if code != cliutil.ExitInternal {
@@ -535,31 +550,65 @@ esac`
 }
 
 func TestClosedLegacyRegistryClaimRefusal(t *testing.T) {
-	coordBody := `case "$*" in
+	for _, fixture := range []struct {
+		name, assignee string
+	}{
+		{"unassigned", ""},
+		{"assigned", `, "assignee":"test-actor"`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			coordBody := `case "$*" in
   'list --all --limit 0 --json')
-    echo '[{"id":"x-closed","title":"  RESOURCE LEASE: KEY  ","status":"closed"}]' ;;
-  'update x-closed --claim --json') echo 'cannot claim a closed issue' >&2; exit 1 ;;
+    echo '[{"id":"x-closed","title":"  RESOURCE LEASE: KEY  ","status":"closed"` + fixture.assignee + `}]' ;;
   *) exit 99 ;;
 esac`
-	s := newSandbox(t, coordBody)
-
-	out, stderr, code := s.run(nil, "status", "key", "--json")
-	var status cliutil.Envelope
-	if err := json.Unmarshal([]byte(out), &status); err != nil || code != cliutil.ExitOK ||
-		!status.OK || status.Found == nil || !*status.Found || status.TaskID != "x-closed" {
-		t.Fatalf("status: exit %d, stdout=%s stderr=%s", code, out, stderr)
-	}
-
-	out, stderr, code = s.run(nil, "acquire", "key", "--json")
-	var claim cliutil.Envelope
-	if err := json.Unmarshal([]byte(out), &claim); err != nil || code != cliutil.ExitContention ||
-		claim.Error == nil || claim.Error.Reason != "already-claimed" ||
-		!strings.Contains(claim.Error.Message, "claim failed") {
-		t.Fatalf("acquire: exit %d, stdout=%s stderr=%s", code, out, stderr)
-	}
-	want := []string{"list --all --limit 0 --json", "list --all --limit 0 --json", "update x-closed --claim --json"}
-	if got := s.coordCalls(); !slices.Equal(got, want) {
-		t.Errorf("coord calls = %q, want %q", got, want)
+			for _, tc := range []struct {
+				command string
+				dryRun  bool
+				reason  string
+			}{
+				{command: "status"},
+				{"acquire", false, "already-claimed"},
+				{"acquire", true, "already-claimed"},
+				{"release", false, "not-claim-holder"},
+				{"release", true, "not-claim-holder"},
+				{"heartbeat", false, "not-claim-holder"},
+				{"heartbeat", true, "not-claim-holder"},
+			} {
+				name := tc.command
+				if tc.dryRun {
+					name += "-dry-run"
+				}
+				t.Run(name, func(t *testing.T) {
+					s := newSandbox(t, coordBody)
+					args := []string{tc.command, "key", "--json"}
+					if tc.command == "acquire" {
+						args = append(args, "--wait", "30s")
+					}
+					if tc.dryRun {
+						args = append(args, "--dry-run")
+					}
+					out, stderr, code := s.run(nil, args...)
+					var receipt cliutil.Envelope
+					if err := json.Unmarshal([]byte(out), &receipt); err != nil {
+						t.Fatalf("%v: invalid JSON: %v, stdout=%s stderr=%s", args, err, out, stderr)
+					}
+					if tc.command == "status" {
+						if code != cliutil.ExitOK || !receipt.OK || receipt.Found == nil ||
+							!*receipt.Found || receipt.TaskID != "x-closed" {
+							t.Errorf("status: exit %d, stdout=%s stderr=%s", code, out, stderr)
+						}
+					} else if code != cliutil.ExitContention || receipt.OK || receipt.DryRun != tc.dryRun ||
+						receipt.Error == nil || receipt.Error.Reason != tc.reason ||
+						!strings.Contains(receipt.Error.Message, "registry task x-closed is closed") {
+						t.Errorf("%v: exit %d, stdout=%s stderr=%s", args, code, out, stderr)
+					}
+					if calls := s.coordCalls(); !slices.Equal(calls, []string{"list --all --limit 0 --json"}) {
+						t.Errorf("coord calls = %q, want exactly one complete list", calls)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -567,25 +616,56 @@ func TestAcquireReusesLegacyRegistryTask(t *testing.T) {
 	coordBody := `case "$*" in
   'list --all --limit 0 --json')
     if [ -f "$HOME/claimed" ]; then
-      echo '[{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"test-actor"}]'
+      printf '[{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"%s"}]\n' "$(cat "$HOME/claimed")"
     else
       echo '[{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"open"}]'
     fi ;;
-  'update x-legacy --claim --json') touch "$HOME/claimed" ;;
+  'update x-legacy --claim --json') printf '%s\n' "$BEADS_ACTOR" > "$HOME/claimed" ;;
   'show x-legacy --json')
-    echo '{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"test-actor"}' ;;
+    printf '{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"%s"}\n' "$(cat "$HOME/claimed")" ;;
   'update x-legacy --status open --json') rm "$HOME/claimed" ;;
   'update x-legacy --assignee  --json'|'note x-legacy '*) ;;
   *) echo "unexpected coord call: $*" >&2; exit 99 ;;
 esac`
 	s := newSandbox(t, coordBody)
-	for _, command := range []string{"acquire", "acquire", "release", "acquire"} {
-		out, stderr, code := s.run(nil, command, "key", "--json")
+	other := map[string]string{"BEADS_ACTOR": "other-actor"}
+	run := func(actor map[string]string, command string) (cliutil.Envelope, int) {
+		t.Helper()
+		out, stderr, code := s.run(actor, command, "key", "--json")
 		var receipt cliutil.Envelope
-		if err := json.Unmarshal([]byte(out), &receipt); err != nil || code != cliutil.ExitOK ||
-			!receipt.OK || (command == "acquire" && receipt.TaskID != "x-legacy") {
+		if err := json.Unmarshal([]byte(out), &receipt); err != nil {
 			t.Fatalf("%s: exit %d, stdout=%s stderr=%s", command, code, out, stderr)
 		}
+		return receipt, code
+	}
+	acquire := func(actor map[string]string) {
+		t.Helper()
+		receipt, code := run(actor, "acquire")
+		if code != cliutil.ExitOK || !receipt.OK || receipt.TaskID != "x-legacy" {
+			t.Fatalf("acquire: exit %d, receipt=%+v", code, receipt)
+		}
+	}
+	acquire(nil)
+	acquire(nil)
+
+	n := len(s.coordCalls())
+	busy, code := run(other, "acquire")
+	if code != cliutil.ExitContention || busy.OK || busy.Error == nil ||
+		busy.Error.Reason != "already-claimed" || !strings.Contains(busy.Error.Message, "test-actor") {
+		t.Fatalf("contending acquire: exit %d, receipt=%+v", code, busy)
+	}
+	if calls := s.coordCalls()[n:]; !slices.Equal(calls, []string{"list --all --limit 0 --json"}) {
+		t.Fatalf("contending acquire: coord calls = %q, want exactly one complete list", calls)
+	}
+
+	released, code := run(nil, "release")
+	if code != cliutil.ExitOK || !released.OK {
+		t.Fatalf("release: exit %d, receipt=%+v", code, released)
+	}
+	acquire(other)
+	status, code := run(nil, "status")
+	if code != cliutil.ExitOK || !status.OK || status.TaskID != "x-legacy" || status.Holder != "other-actor" {
+		t.Fatalf("status after reacquire: exit %d, receipt=%+v", code, status)
 	}
 	var updates []string
 	for _, call := range s.coordCalls() {
