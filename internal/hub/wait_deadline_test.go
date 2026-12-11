@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -72,26 +73,7 @@ sleep 5 &
 printf '%s\n' "$!" > child
 printf '{"id":"task-1"}\n'
 `)
-			t.Cleanup(func() {
-				raw, err := os.ReadFile(filepath.Join(dir, "child"))
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-				if err != nil || pid <= 0 {
-					t.Errorf("bad child PID %q", raw)
-					return
-				}
-				child, err := os.FindProcess(pid)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				if err := child.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-					t.Error(err)
-				}
-			})
+			cleanCoordOutputChild(t, dir)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -114,6 +96,69 @@ printf '{"id":"task-1"}\n'
 			}
 		})
 	}
+}
+
+func TestWaitDeadlineClaimNearExpiry(t *testing.T) {
+	client, calls, dir := newDeadlineCoord(t, `
+sleep 5 &
+printf '%s\n' "$!" > child
+read -r release < claim-gate
+`)
+	cleanCoordOutputChild(t, dir)
+	gatePath := filepath.Join(dir, "claim-gate")
+	if err := syscall.Mkfifo(gatePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := os.OpenFile(gatePath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+
+	// Release the wrapper less than one drain allowance before expiry.
+	// The descendant retains stderr across the deadline.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	released := make(chan error, 1)
+	time.AfterFunc(time.Until(deadline)-20*time.Millisecond, func() {
+		_, err := gate.WriteString("finish claim\n")
+		released <- err
+	})
+	claimErr := client.ClaimContext(ctx, "task-1")
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if claimErr != nil {
+		t.Fatalf("timely claim with a descendant holding stderr: %v", claimErr)
+	}
+	if got := calls(); got != "update task-1 --claim --json" {
+		t.Errorf("claim called %q", got)
+	}
+}
+
+func cleanCoordOutputChild(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(filepath.Join(dir, "child"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 1 {
+			t.Errorf("bad child PID %q", raw)
+			return
+		}
+		child, err := os.FindProcess(pid)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := child.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Error(err)
+		}
+	})
 }
 
 func TestWaitDeadlineClaimReceipt(t *testing.T) {
@@ -203,7 +248,11 @@ func TestWaitDeadlineRegistrationTransitions(t *testing.T) {
 			client, calls, dir := newDeadlineCoord(t, deadlineRegistrationCoord)
 			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 			defer cancel()
+			start := time.Now()
 			_, _, err := client.RegisterContext(ctx, "resource", "description")
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Errorf("registration cancellation took %v", elapsed)
+			}
 			requireDeadlineError(t, err, tc.operation, true)
 			if got := strings.Contains(err.Error(), "registration for \"resource\"") &&
 				strings.Contains(err.Error(), "may persist"); got != tc.persisted {

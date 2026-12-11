@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -102,7 +103,22 @@ func (c *Client) run(args ...string) (string, error) {
 func (c *Client) runContext(ctx context.Context, operation string, args ...string) (string, bool, error) {
 	cmd := exec.CommandContext(ctx, c.Coord, args...)
 	var out, errb strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var claimStderr, claimStderrWriter *os.File
+	if operation == "claim" && ctx.Done() != nil {
+		// A claim is confirmed by the wrapper's exit status. Give it a
+		// file descriptor directly so Wait never drains descendant output.
+		// Stdout is unused. Capture stderr separately for a failed claim.
+		var err error
+		claimStderr, claimStderrWriter, err = os.Pipe()
+		if err != nil {
+			return "", false, coordFailure(args[0], "", err)
+		}
+		defer claimStderr.Close()
+		defer claimStderrWriter.Close()
+		cmd.Stderr = claimStderrWriter
+	} else {
+		cmd.Stdout, cmd.Stderr = &out, &errb
+	}
 	if ctx.Done() != nil {
 		cmd.WaitDelay = maxOutputDrain
 	}
@@ -127,6 +143,15 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		}
 		return "", false, coordFailure(args[0], "", err)
 	}
+	var claimDiagnostic chan string
+	if claimStderr != nil {
+		claimStderrWriter.Close()
+		claimDiagnostic = make(chan string, 1)
+		go func() {
+			diagnostic, _ := io.ReadAll(claimStderr)
+			claimDiagnostic <- string(diagnostic)
+		}()
+	}
 	err := cmd.Wait()
 	if timed && !time.Now().Before(deadline) {
 		return out.String(), true, &DeadlineError{Operation: operation, Started: true}
@@ -135,13 +160,19 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		return out.String(), true, commandContextError(operation, true, ctxErr)
 	}
 
-	// A successful claim is confirmed by the exit status. Other operations
-	// can require complete stdout to interpret the response.
-	if err == exec.ErrWaitDelay && operation == "claim" && cmd.ProcessState.Success() {
-		err = nil
-	}
 	if err != nil {
-		return out.String(), true, coordFailure(args[0], errb.String(), err)
+		diagnostic := errb.String()
+		if claimStderr != nil {
+			drainUntil := time.Now().Add(maxOutputDrain)
+			if timed && deadline.Before(drainUntil) {
+				drainUntil = deadline
+			}
+			if claimStderr.SetReadDeadline(drainUntil) != nil {
+				claimStderr.Close()
+			}
+			diagnostic = <-claimDiagnostic
+		}
+		return out.String(), true, coordFailure(args[0], diagnostic, err)
 	}
 	return out.String(), true, nil
 }
