@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -681,4 +683,179 @@ esac`
 	if !slices.Equal(updates, want) {
 		t.Errorf("updates = %q, want %q", updates, want)
 	}
+}
+
+const waitDeadlineCoord = `case "$1" in
+  list)
+    case "$TEST_MODE" in
+      stall-list) : > "$HOME/stalled"; exec sleep 6 ;;
+      stall-registration) echo '[]'; exit 0 ;;
+      fail-list) echo "registry lookup failed" >&2; exit 17 ;;
+      busy)
+        echo '[{"id":"x-slot","title":"Resource lease: slot","status":"in_progress","assignee":"other-actor","lease_expires_at":"2099-01-01T00:00:00Z"}]'
+        exit 0 ;;
+    esac
+    echo '[{"id":"x-slot","title":"Resource lease: slot","status":"open"}]' ;;
+  version)
+    if [ "$TEST_MODE" = stall-registration ]; then : > "$HOME/stalled"; exec sleep 6; fi
+    exit 99 ;;
+  update)
+    if [ "$TEST_MODE" = fail-claim ]; then exit 17; fi
+    : > "$HOME/claimed"
+    case "$TEST_MODE" in
+      stall-claim|pipe-claim)
+        sleep 6 &
+        echo "$!" > "$HOME/descendant"
+        if [ "$TEST_MODE" = stall-claim ]; then wait "$!"; fi
+        ;;
+    esac ;;
+  show)
+    if [ "$TEST_MODE" = stall-show ]; then : > "$HOME/stalled"; exec sleep 6; fi
+    echo '{"id":"x-slot","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"}' ;;
+  note)
+    if [ "$TEST_MODE" = stall-note ]; then : > "$HOME/stalled"; exec sleep 6; fi ;;
+  *) exit 99 ;;
+esac`
+
+func TestAcquireWaitDeadlineCLI(t *testing.T) {
+	const list = "list --all --limit 0 --json"
+	const claim = "update x-slot --claim --json"
+	const show = "show x-slot --json"
+	const note = "note x-slot reserved ~15m by test-actor"
+	for _, tc := range []struct {
+		name, mode, wait, reason, message string
+		code                              int
+		calls                             []string
+		wantExpiry                        bool
+	}{
+		{"short wait while held", "busy", "600ms", "already-claimed", "other-actor (expires in ", 5, []string{list}, false},
+		{"stalled initial lookup", "stall-list", "600ms", "hub-failure", "coord list: acquisition deadline exceeded", 1, []string{list}, false},
+		{"stalled registration from an empty registry", "stall-registration", "600ms", "hub-failure", "coord version: acquisition deadline exceeded", 1, []string{list, "version --json"}, false},
+		{"timely lookup failure", "fail-list", "600ms", "hub-failure", "registry lookup failed", 1, []string{list}, false},
+		{"timely claim refusal", "fail-claim", "600ms", "already-claimed", "claim failed", 5, []string{list, claim}, false},
+		{"stalled show keeps resolved task", "stall-show", "600ms", "", "", 0, []string{list, claim, show}, false},
+		{"stalled note keeps timely show", "stall-note", "600ms", "", "", 0, []string{list, claim, show, note}, true},
+		{"timely claim with inherited output pipe", "pipe-claim", "600ms", "", "", 0, []string{list, claim, show, note}, true},
+		{"omitted wait while held", "busy", "", "already-claimed", "other-actor", 5, []string{list}, false},
+		{"zero wait while held", "busy", "0s", "already-claimed", "other-actor", 5, []string{list}, false},
+		{"omitted wait while free", "free", "", "", "", 0, []string{list, claim, show, note}, true},
+		{"zero wait while free", "free", "0s", "", "", 0, []string{list, claim, show, note}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandbox(t, waitDeadlineCoord)
+			s.dir = s.project(`{"contentionExit":5,"defaultTTL":"15m"}`)
+			if tc.mode == "pipe-claim" {
+				cleanWaitDeadlineDescendant(t, s.home)
+			}
+			args := []string{"acquire", "slot", "--json"}
+			if tc.wait != "" {
+				args = append(args, "--wait", tc.wait)
+			}
+			start := time.Now()
+			out, stderr, code := s.run(map[string]string{"TEST_MODE": tc.mode}, args...)
+			elapsed := time.Since(start)
+			if elapsed >= 3*time.Second {
+				t.Fatalf("acquire took %s (wait %q)", elapsed, tc.wait)
+			}
+			if (strings.HasPrefix(tc.mode, "stall-") || tc.mode == "busy" && tc.wait == "600ms") && elapsed < 500*time.Millisecond {
+				t.Errorf("acquire returned before the deadline after %s", elapsed)
+			}
+			if strings.HasPrefix(tc.mode, "stall-") {
+				if _, err := os.Stat(filepath.Join(s.home, "stalled")); err != nil {
+					t.Fatalf("stall did not start: %v", err)
+				}
+			}
+			if tc.mode == "pipe-claim" {
+				if _, err := os.Stat(filepath.Join(s.home, "descendant")); err != nil {
+					t.Fatalf("output-pipe descendant did not start: %v", err)
+				}
+			}
+			receipt := waitDeadlineEnvelope(t, out, stderr, code, tc.code, "acquire")
+			if tc.reason != "" {
+				if !strings.Contains(receipt.Error.Message, tc.message) || receipt.Error.Reason != tc.reason {
+					t.Fatalf("error = %+v, want %s containing %q", receipt.Error, tc.reason, tc.message)
+				}
+			} else if receipt.TaskID != "x-slot" || receipt.Holder != "test-actor" || receipt.TTL != "15m" ||
+				(receipt.ExpiresAt != nil) != tc.wantExpiry {
+				t.Fatalf("success receipt = %+v", receipt)
+			}
+			if calls := s.coordCalls(); !slices.Equal(calls, tc.calls) {
+				t.Errorf("coord calls = %q, want %q", calls, tc.calls)
+			}
+		})
+	}
+}
+
+func TestRunWaitDeadlineUnconfirmedClaim(t *testing.T) {
+	s := newSandbox(t, waitDeadlineCoord)
+	s.dir = s.project(`{"contentionExit":5}`)
+	cleanWaitDeadlineDescendant(t, s.home)
+	start := time.Now()
+	out, stderr, code := s.run(map[string]string{"TEST_MODE": "stall-claim"},
+		"run", "slot", "--json", "--wait", "600ms", "--", "/bin/sh", "-c", `: > "$HOME/child-started"`)
+	if elapsed := time.Since(start); elapsed < 500*time.Millisecond || elapsed >= 3*time.Second {
+		t.Fatalf("run returned after %s with a 600ms acquisition deadline", elapsed)
+	}
+	receipt := waitDeadlineEnvelope(t, out, stderr, code, cliutil.ExitInternal, "run")
+	if receipt.Error.Reason != "claim-unconfirmed" ||
+		!strings.Contains(receipt.Error.Message, "write may have taken effect") ||
+		!strings.Contains(receipt.Error.Message, "Refresh the hub view if needed") ||
+		!strings.Contains(receipt.Error.Message, "beads-lease status slot") {
+		t.Fatalf("unconfirmed claim error = %+v", receipt.Error)
+	}
+	for _, marker := range []string{"claimed", "descendant"} {
+		if _, err := os.Stat(filepath.Join(s.home, marker)); err != nil {
+			t.Fatalf("missing %s marker: %v", marker, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.home, "child-started")); !os.IsNotExist(err) {
+		t.Fatalf("guarded command started: %v", err)
+	}
+	if calls := s.coordCalls(); !slices.Equal(calls, []string{"list --all --limit 0 --json", "update x-slot --claim --json"}) {
+		t.Errorf("unexpected coord calls after claim timeout: %q", calls)
+	}
+}
+
+func waitDeadlineEnvelope(t *testing.T, out, stderr string, code, wantCode int, operation string) cliutil.Envelope {
+	t.Helper()
+	var receipt cliutil.Envelope
+	if err := json.Unmarshal([]byte(out), &receipt); err != nil {
+		t.Fatalf("exit %d, stdout=%s stderr=%s: %v", code, out, stderr, err)
+	}
+	if code != wantCode || receipt.SchemaVersion != 1 || receipt.OK != (wantCode == 0) ||
+		receipt.Operation != operation || receipt.Resource != "resource:slot" || receipt.DryRun {
+		t.Fatalf("exit %d, want %d with v1 %s receipt for slot: %s", code, wantCode, operation, out)
+	}
+	if wantCode == 0 && receipt.Error != nil ||
+		wantCode != 0 && (receipt.Error == nil || receipt.Error.ExitCode != wantCode) {
+		t.Fatalf("exit %d, unexpected error receipt: %+v", code, receipt.Error)
+	}
+	return receipt
+}
+
+func cleanWaitDeadlineDescendant(t *testing.T, home string) {
+	t.Helper()
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(filepath.Join(home, "descendant"))
+		if os.IsNotExist(err) {
+			return
+		}
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 1 {
+			t.Errorf("invalid descendant PID %q", raw)
+			return
+		}
+		child, err := os.FindProcess(pid)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := child.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Error(err)
+		}
+	})
 }

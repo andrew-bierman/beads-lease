@@ -50,7 +50,7 @@ beads-lease release cpu-quiet-window --dry-run    # preview release check
 # whatever the outcome. A busy resource fails the run without starting it.
 beads-lease run resource-bench -- pytest -n auto
 
-# Wait for a busy resource instead of failing (syncs the hub while polling)
+# Allow up to two minutes to acquire the lease
 beads-lease acquire deploy-slot -w 2m
 
 beads-lease status                                # every lease in the hub
@@ -71,9 +71,21 @@ path; default `~/Code/agent-coordination/bin/coord`).
 
 - Resource ids are `resource:<name>`, stored as hub tasks titled
   `Resource lease: <name>` — visible next to the work agents already read.
-- Contention is a structured outcome: exit `2`, holder named, expiry shown.
-  With `--wait`, acquire polls the configured hub every 5s and attempts a
-  sync every 30s until the resource is free or the deadline passes.
+- A positive `--wait` sets one deadline for lease acquisition in `acquire` and
+  `run`. It covers the initial lookup, registration if needed, polling every 5s,
+  a sync about every 30s while polling, the claim, and best-effort follow-up
+  calls. Acquisition starts no further hub calls after the deadline. A claim
+  confirmed in time still succeeds if a follow-up times out. Omitting
+  `--wait` or setting it to zero makes one immediate attempt without an
+  acquisition deadline. For `run`, the flag applies only to acquisition.
+  With `acquire --dry-run`, the CLI validates `--wait` and makes one read-only
+  lookup without an acquisition deadline.
+- If the deadline expires and the last reliable lookup showed another holder,
+  acquisition reports `already-claimed` with the configured contention exit
+  code (default `2`), the holder, and the expiry when available. If a claim
+  started but could not be confirmed by the deadline, acquisition reports
+  `claim-unconfirmed` with exit `1`. In that case `run` leaves the guarded
+  command unstarted.
 - `run` heartbeats the lease for as long as the worker lives and **stops the
   worker if the lease is lost** (expired and reclaimed) — a claim you no
   longer hold must not keep running. Exit codes propagate; interruption
@@ -249,10 +261,22 @@ Failure (`acquire` contention) example:
 | Exit code | Constant | `error.reason` & verb behavior |
 | --- | --- | --- |
 | `0` | `ExitOK` | Operation succeeded (`ok: true`) on `acquire`, `release`, or `heartbeat` (or `--dry-run` check passed). |
-| `1` | `ExitInternal` | `hub-failure` (`coord` wrapper failed), `internal` (parse/internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
-| `2` | `ExitContention` | `already-claimed` on `acquire` when held by another actor; `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor (configurable via `contentionExit`, default `2`). |
+| `1` | `ExitInternal` | `hub-failure` (`coord` failed or the acquisition deadline expired before a claim started, without a last reliable observation of another holder), `claim-unconfirmed` (claim result unavailable by the acquisition deadline on `acquire` or `run`), `internal` (parse/internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
+| `2` | `ExitContention` | `already-claimed` on `acquire` or `run` when held by another actor. `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor. The code is configurable via `contentionExit` and defaults to `2`. |
 | `64` | `ExitUsage` | `invalid-argument`: `*cliutil.E` errors (e.g., missing `BEADS_ACTOR`, missing resource name, invalid `--ttl` or `--wait`) emit the JSON `error` envelope on stdout and exit `64`; Cobra flag/argument parse errors print to stderr and exit `64` without a JSON envelope. |
 | `130` | `ExitInterrupt` | Interrupted (`SIGINT`/`SIGTERM`). |
+
+### Recovering after an acquisition timeout
+
+A hub write that was already in flight may still take effect after the local
+deadline. Registration creates the resource's hub task. Ownership requires an
+active claim on that task.
+
+After `claim-unconfirmed`, refresh the configured hub view if needed. For a
+legacy clone, run `<configured-coord> sync --json` using the same wrapper as
+the timed-out command. Then run `beads-lease status <resource>` against the
+same hub and compare the active holder with your configured actor before
+retrying or starting guarded work.
 
 ### Isolated hub and identity selection
 
