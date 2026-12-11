@@ -689,12 +689,16 @@ const waitDeadlineCoord = `case "$1" in
   list)
     case "$TEST_MODE" in
       stall-list) : > "$HOME/stalled"; exec sleep 6 ;;
+      stall-registration) echo '[]'; exit 0 ;;
       fail-list) echo "registry lookup failed" >&2; exit 17 ;;
       busy)
         echo '[{"id":"x-slot","title":"Resource lease: slot","status":"in_progress","assignee":"other-actor","lease_expires_at":"2099-01-01T00:00:00Z"}]'
         exit 0 ;;
     esac
     echo '[{"id":"x-slot","title":"Resource lease: slot","status":"open"}]' ;;
+  version)
+    if [ "$TEST_MODE" = stall-registration ]; then : > "$HOME/stalled"; exec sleep 6; fi
+    exit 99 ;;
   update)
     if [ "$TEST_MODE" = fail-claim ]; then exit 17; fi
     : > "$HOME/claimed"
@@ -726,6 +730,7 @@ func TestAcquireWaitDeadlineCLI(t *testing.T) {
 	}{
 		{"short wait while held", "busy", "600ms", "already-claimed", "other-actor (expires in ", 5, []string{list}, false},
 		{"stalled initial lookup", "stall-list", "600ms", "hub-failure", "coord list: acquisition deadline exceeded", 1, []string{list}, false},
+		{"stalled registration from an empty registry", "stall-registration", "600ms", "hub-failure", "coord version: acquisition deadline exceeded", 1, []string{list, "version --json"}, false},
 		{"timely lookup failure", "fail-list", "600ms", "hub-failure", "registry lookup failed", 1, []string{list}, false},
 		{"timely claim refusal", "fail-claim", "600ms", "already-claimed", "claim failed", 5, []string{list, claim}, false},
 		{"stalled show keeps resolved task", "stall-show", "600ms", "", "", 0, []string{list, claim, show}, false},
