@@ -7,8 +7,10 @@ work, measurement quiet windows, anything two agents might grab at once —
 honestly held across every agent and machine, with **one binary and one CLI
 surface on macOS and Linux**.
 
-Claims are ordinary Beads claims on the coordination hub: atomic, leased
-(expiry + heartbeat + reclaim come from `bd`), cross-machine via git sync.
+Claims use Beads on the coordination hub for atomic acquisition, expiry,
+heartbeat, and reclaim. For cross-machine first registration, use the
+[shared-hub setup](#first-registration-on-a-shared-hub). Legacy clone
+workflows use Git sync.
 **bd is the sole authority; beads-lease owns no state of its own.** On Linux boxes,
 [leasehold](https://github.com/chalkworth/leasehold) sits underneath as
 optional capacity admission (queueing, sizing, containment); on macOS the
@@ -70,8 +72,8 @@ path; default `~/Code/agent-coordination/bin/coord`).
 - Resource ids are `resource:<name>`, stored as hub tasks titled
   `Resource lease: <name>` — visible next to the work agents already read.
 - Contention is a structured outcome: exit `2`, holder named, expiry shown.
-  With `--wait`, acquire polls the local clone every 5s and git-syncs the hub
-  every 30s until free or the deadline passes.
+  With `--wait`, acquire polls the configured hub every 5s and attempts a
+  sync every 30s until the resource is free or the deadline passes.
 - `run` heartbeats the lease for as long as the worker lives and **stops the
   worker if the lease is lost** (expired and reclaimed) — a claim you no
   longer hold must not keep running. Exit codes propagate; interruption
@@ -283,9 +285,13 @@ coord sql 'SELECT DATABASE() AS database_name, ACTIVE_BRANCH() AS branch_name, D
 coord config get issue_prefix --json
 ```
 
-Confirm that each writer reports the same reachable, non-embedded Dolt host
-and port and the same database, branch, and prefix. Inspect any legacy
-duplicate titles using the task IDs in the ambiguity error
+From each writer workspace, verify that the canonical TCP endpoint reaches
+the same writable Dolt primary. Confirm that each wrapper reports a
+reachable, non-embedded Dolt server and the expected host, port, database,
+branch, and prefix. Use a loopback endpoint only when all writers run on
+the same host.
+
+Inspect any legacy duplicate titles using the task IDs in the ambiguity error
 (`coord show <id> --json`). Coordinate with the record owners and reconcile
 the duplicates by ID until the complete registry has one matching title.
 Keep existing unique task IDs.
@@ -298,6 +304,9 @@ back through each writer's wrapper.
 coord config set lease.registry.authority 'hub.example:3307/leases@main'
 coord config get lease.registry.authority --json
 ```
+
+Before exposing any clone or replica to writers, remove its copied marker
+with `coord config unset lease.registry.authority` against that copy.
 
 Resume first registrations after all writers have upgraded and the shared-hub
 proof passes for the deployed versions. Before rollback, pause first
@@ -323,8 +332,8 @@ families, the JSON envelope with stable reasons, relative expiry display,
 and run-supervision semantics.
 
 Deliberately skipped: any second authority (its local SQLite handles and
-TLS/invite remote server) — the Beads hub is canonical for this fleet and
-git sync is the cross-machine transport; plus TUI, MCP, completions,
+TLS/invite remote server) since the Beads hub is canonical for this fleet.
+The implementation also omits TUI, MCP, completions,
 `watch`/`events`/`history` (bd notes + hub git history cover these),
 `transfer`/`checkpoint`/`replace-file`/operation replay (bd claims + notes
 cover the need), and provider policies.
@@ -333,8 +342,9 @@ cover the need), and provider policies.
 
 - The Beads hub is canonical; beads-lease adds no second coordination system and
   stores nothing outside it.
-- Sync before claiming on a different machine (`bin/coord sync --json`);
-  `--wait` syncs while it polls.
+- Follow the [shared-hub setup](#first-registration-on-a-shared-hub) for
+  first registration. In legacy clone workflows, sync before claiming on a
+  different machine (`bin/coord sync --json`).
 - Protocol: `dotfiles docs/guides/agent-resource-protocol.md`.
 
 ## License
