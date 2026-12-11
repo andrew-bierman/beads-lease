@@ -85,7 +85,7 @@ func (c *Client) run(args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", hubFailure("coord %s failed: %s", args[0], msg)
+		return out.String(), hubFailure("coord %s failed: %s", args[0], msg)
 	}
 	return out.String(), nil
 }
@@ -163,19 +163,6 @@ func (c *Client) FindByTitle(title string) (Task, bool, error) {
 		slices.Sort(ids)
 		return Task{}, false, hubFailure("ambiguous hub task title %q: matching task IDs: %s", title, strings.Join(ids, ", "))
 	}
-}
-
-// Create registers a new task and returns it.
-func (c *Client) Create(title, description string) (Task, error) {
-	out, err := c.run("create", "--title", title, "--description", description, "--json")
-	if err != nil {
-		return Task{}, err
-	}
-	var t Task
-	if json.Unmarshal([]byte(out), &t) != nil || t.ID == "" {
-		return Task{}, cliutil.Internal("could not create task %q", title)
-	}
-	return t, nil
 }
 
 // Claim atomically claims the task for BEADS_ACTOR (bd semantics: idempotent
