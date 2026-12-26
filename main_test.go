@@ -625,8 +625,8 @@ func TestAcquireReusesLegacyRegistryTask(t *testing.T) {
   'update x-legacy --claim --json') printf '%s\n' "$BEADS_ACTOR" > "$HOME/claimed" ;;
   'show x-legacy --json')
     printf '{"id":"x-legacy","title":"  RESOURCE LEASE: KEY  ","status":"in_progress","assignee":"%s"}\n' "$(cat "$HOME/claimed")" ;;
-  'update x-legacy --status open --json') rm "$HOME/claimed" ;;
-  'update x-legacy --assignee  --json'|'note x-legacy '*) ;;
+  'update x-legacy --status open --assignee  --if-assignee test-actor --json') rm "$HOME/claimed" ;;
+  'note x-legacy '*) ;;
   *) echo "unexpected coord call: $*" >&2; exit 99 ;;
 esac`
 	s := newSandbox(t, coordBody)
@@ -679,7 +679,7 @@ esac`
 		}
 	}
 	const claim = "update x-legacy --claim --json"
-	want := []string{claim, claim, "update x-legacy --status open --json", "update x-legacy --assignee  --json", claim}
+	want := []string{claim, claim, "update x-legacy --status open --assignee  --if-assignee test-actor --json", claim}
 	if !slices.Equal(updates, want) {
 		t.Errorf("updates = %q, want %q", updates, want)
 	}
@@ -700,7 +700,7 @@ const waitDeadlineCoord = `case "$1" in
     if [ "$TEST_MODE" = stall-registration ]; then : > "$HOME/stalled"; exec sleep 6; fi
     exit 99 ;;
   update)
-    if [ "$TEST_MODE" = fail-claim ]; then exit 17; fi
+    if [ "$TEST_MODE" = fail-claim ]; then echo 'issue already claimed by other-actor' >&2; exit 1; fi
     : > "$HOME/claimed"
     case "$TEST_MODE" in
       stall-claim|pipe-claim)

@@ -28,8 +28,9 @@ var acquireCmd = &cobra.Command{
 		currentOp = "acquire"
 		currentDryRun = acquireDryRun
 		res, ttlRaw, note := parseCompatArgs(args, acquireResource, acquireTTL, acquireNote)
-		if strings.TrimSpace(res) == "" {
-			return cliutil.Usagef("resource name is required")
+		r, err := parseResource(res)
+		if err != nil {
+			return err
 		}
 		ttl, err := cliutil.ParseTTL(ttlRaw)
 		if err != nil {
@@ -43,7 +44,6 @@ var acquireCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		r := lease.Normalize(res)
 		currentRes = r.ID()
 		ttlHuman := cliutil.Human(ttl)
 		trimmedNote := strings.TrimSpace(note)

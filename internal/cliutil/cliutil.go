@@ -31,9 +31,11 @@ type E struct {
 	Reason string
 	Msg    string
 	Detail map[string]string
+	Cause  error // underlying failure, when callers need to classify it
 }
 
 func (e *E) Error() string { return e.Msg }
+func (e *E) Unwrap() error { return e.Cause }
 
 func Contention(format string, a ...any) *E {
 	return &E{Code: config.Load().ContentionExit, Reason: "already-claimed", Msg: fmt.Sprintf(format, a...)}

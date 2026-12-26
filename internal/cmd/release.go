@@ -27,19 +27,19 @@ var releaseCmd = &cobra.Command{
 		res := releaseResource
 		reason := releaseReason
 		if res == "" && len(args) > 0 {
-			res = args[0]
-			if reason == "" && len(args) > 1 {
-				reason = strings.Join(args[1:], " ")
-			}
+			res, args = args[0], args[1:]
 		}
-		if strings.TrimSpace(res) == "" {
-			return cliutil.Usagef("resource name is required")
+		if reason == "" {
+			reason = strings.Join(args, " ")
+		}
+		r, err := parseResource(res)
+		if err != nil {
+			return err
 		}
 		c, err := hub.New()
 		if err != nil {
 			return err
 		}
-		r := lease.Normalize(res)
 		currentRes = r.ID()
 		trimmedReason := strings.TrimSpace(reason)
 		if releaseDryRun {

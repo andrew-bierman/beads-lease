@@ -1,10 +1,12 @@
 package lease
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 )
@@ -63,5 +65,32 @@ func TestRowsHonorsConfiguredTitlePrefix(t *testing.T) {
 		if len(rows) != 1 || rows[0].Resource != tc.want {
 			t.Errorf("prefix %q: rows = %+v, want resource %q", tc.prefix, rows, tc.want)
 		}
+	}
+}
+
+func TestNormalizeTrimsAfterPrefix(t *testing.T) {
+	if got := Normalize("resource: gpu").Key; got != "gpu" {
+		t.Errorf("Key = %q, want gpu: the same resource must map to one lease", got)
+	}
+}
+
+// Losing the claim to another actor between lookup and claim is ordinary
+// contention: --wait must keep waiting instead of giving up early.
+func TestAcquireKeepsWaitingAfterLosingClaimRace(t *testing.T) {
+	t.Setenv("BEADS_ACTOR", "agent-a")
+	t.Setenv("STATE", t.TempDir())
+	c := writeCoord(t, `
+case "$1" in
+  list) echo '[{"id":"x-slot","title":"Resource lease: slot","status":"open"}]' ;;
+  update)
+    if [ ! -f "$STATE/raced" ]; then : > "$STATE/raced"; echo 'issue already claimed by agent-b' >&2; exit 1; fi ;;
+  show) echo '{"id":"x-slot","status":"in_progress","assignee":"agent-a"}' ;;
+esac`)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	polls := 0
+	task, err := acquire(ctx, c, Normalize("slot"), time.Minute, "", func(context.Context) bool { polls++; return true })
+	if err != nil || Holder(task) != "agent-a" || polls != 1 {
+		t.Fatalf("acquire = (%+v, %v) after %d polls, want the claim on the second try", task, err, polls)
 	}
 }
