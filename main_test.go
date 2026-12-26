@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	binPath = filepath.Join(dir, "beads-lease")
-	if out, err := exec.Command("go", "build", "-o", binPath, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/andrew-bierman/beads-lease/internal/cmd.version=v1.2.3", "-o", binPath, ".").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
 	code := m.Run()
@@ -100,7 +100,7 @@ func (s *sandbox) coordCalls() []string {
 
 func TestVersionTextUnchanged(t *testing.T) {
 	out, _, code := newSandbox(t, "").run(nil, "version")
-	want := "beads-lease 0.1.0 — the fleet's keeper of leases (resource claims over the Beads hub)\n"
+	want := "beads-lease v1.2.3 — the fleet's keeper of leases (resource claims over the Beads hub)\n"
 	if code != 0 || out != want {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
@@ -112,7 +112,7 @@ func TestVersionJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &v); err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v out=%q", code, err, out)
 	}
-	if v["version"] != "0.1.0" {
+	if v["version"] != "v1.2.3" {
 		t.Errorf("version = %v", v["version"])
 	}
 	if n, ok := v["api_version"].(float64); !ok || n != 1 {
