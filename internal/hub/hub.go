@@ -6,6 +6,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -306,10 +307,12 @@ func (c *Client) NoteContext(ctx context.Context, id, text string) error {
 
 // Reopen clears both status and assignee. bd's `--status open` alone leaves
 // the assignee set, so both updates run unconditionally (a released lease
-// must read as free everywhere).
-func (c *Client) Reopen(id string) {
-	_, _ = c.run("update", id, "--status", "open", "--json")
-	_, _ = c.run("update", id, "--assignee", "", "--json")
+// must read as free everywhere). Failures are returned so a release that did
+// not take effect is never reported as success.
+func (c *Client) Reopen(id string) error {
+	_, statusErr := c.run("update", id, "--status", "open", "--json")
+	_, assigneeErr := c.run("update", id, "--assignee", "", "--json")
+	return errors.Join(statusErr, assigneeErr)
 }
 
 // Heartbeat pushes the lease expiry forward (bd: only the holder may).
