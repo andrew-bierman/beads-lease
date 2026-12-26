@@ -225,7 +225,11 @@ func Release(c *hub.Client, r Ref, reason string) error {
 		return err
 	}
 	c.Note(t.ID, fmt.Sprintf("released by %s%s", hub.Actor(), noteSuffix(reason)))
-	c.Reopen(t.ID)
+	if err := c.Reopen(t.ID); err != nil {
+		return cliutil.WithReason(cliutil.Internal(
+			"resource:%s: release did not take effect; the lease may still be held (%v)", r.Key, err),
+			"hub-failure")
+	}
 	return nil
 }
 
@@ -295,10 +299,10 @@ func Rows(c *hub.Client) ([]cliutil.LeaseRow, error) {
 	var rows []cliutil.LeaseRow
 	for _, t := range tasks {
 		title := strings.TrimSpace(t.Title)
-		if !strings.HasPrefix(strings.ToLower(title), strings.ToLower(TitlePrefix)) {
+		if len(title) < len(TitlePrefix) || !strings.EqualFold(title[:len(TitlePrefix)], TitlePrefix) {
 			continue
 		}
-		name := strings.TrimSpace(strings.SplitN(title, ":", 2)[1])
+		name := strings.TrimSpace(title[len(TitlePrefix):])
 		rows = append(rows, rowOf(t, name))
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Resource < rows[j].Resource })

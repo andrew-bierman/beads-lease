@@ -68,7 +68,7 @@ hold must not keep running.`,
 
 		rc, lost := supervise(c, t.ID, argv, runPriority)
 
-		if err := lease.Release(c, r, fmt.Sprintf("run exited rc=%d", rc)); err != nil && !lost {
+		if err := lease.Release(c, r, fmt.Sprintf("run exited rc=%d", rc)); err != nil {
 			fmt.Fprintf(os.Stderr, "beads-lease: release failed: %v\n", err)
 		} else {
 			fmt.Fprintf(os.Stderr, "resource:%s: released (rc=%d)\n", r.Key, rc)
