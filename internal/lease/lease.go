@@ -28,7 +28,7 @@ type Ref struct{ Key string }
 
 // Normalize accepts "cpu-quiet-window" or "resource:cpu-quiet-window".
 func Normalize(s string) Ref {
-	return Ref{Key: strings.TrimPrefix(strings.TrimSpace(s), Prefix)}
+	return Ref{Key: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), Prefix))}
 }
 
 func (r Ref) ID() string    { return Prefix + r.Key }
@@ -75,24 +75,31 @@ func resolve(ctx context.Context, c *hub.Client, r Ref) (hub.Task, bool, error) 
 // bd's claim carries a real lease TTL configured by bd itself; `ttl` is the
 // advisory intended hold time recorded in the task note.
 func Acquire(c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Duration) (hub.Task, error) {
+	return AcquireUntil(nil, c, r, ttl, note, wait)
+}
+
+// AcquireUntil is Acquire that stops waiting for a busy lease once stop is
+// closed. Hub calls already in flight finish, so a claim is never abandoned
+// halfway.
+func AcquireUntil(stop <-chan struct{}, c *hub.Client, r Ref, ttl time.Duration, note string, wait time.Duration) (hub.Task, error) {
 	ctx := context.Background()
 	if wait > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, wait)
 		defer cancel()
 	}
-	return acquire(ctx, c, r, ttl, note, waitForAcquirePoll)
+	return acquire(ctx, c, r, ttl, note, func(ctx context.Context) bool { return waitForAcquirePoll(ctx, stop) })
 }
 
 func acquire(ctx context.Context, c *hub.Client, r Ref, ttl time.Duration, note string, waitForPoll func(context.Context) bool) (hub.Task, error) {
 	actor := hub.Actor()
-	var lastBusy hub.Task
+	var lastBusy error
 	for polls := 1; ; polls++ {
 		t, fresh, err := resolve(ctx, c, r)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
-				if lastBusy.ID != "" {
-					return hub.Task{}, busyClaim(r, lastBusy)
+				if lastBusy != nil {
+					return hub.Task{}, lastBusy
 				}
 				return hub.Task{}, acquisitionHubFailure(r, err)
 			}
@@ -105,26 +112,35 @@ func acquire(ctx context.Context, c *hub.Client, r Ref, ttl time.Duration, note 
 			fmt.Fprintf(os.Stderr, "registered resource:%s (task %s)\n", r.Key, t.ID)
 		}
 		if !Held(t) || Holder(t) == actor {
-			return claimResolved(ctx, c, r, t, ttl, actor, note)
+			claimed, err := claimResolved(ctx, c, r, t, ttl, actor, note)
+			var refused *cliutil.E
+			if err == nil || !errors.As(err, &refused) || refused.Reason != "already-claimed" {
+				return claimed, err
+			}
+			// Another actor won between lookup and claim: keep waiting.
+			lastBusy = err
+		} else {
+			lastBusy = busyClaim(r, t)
 		}
-		lastBusy = t
 		if ctx.Done() == nil || !waitForPoll(ctx) || acquisitionExpired(ctx) {
-			return hub.Task{}, busyClaim(r, t)
+			return hub.Task{}, lastBusy
 		}
 		// Sync before every sixth local poll so remote releases become visible.
 		if polls%6 == 0 {
 			if err := c.SyncContext(ctx); errors.Is(err, context.DeadlineExceeded) || acquisitionExpired(ctx) {
-				return hub.Task{}, busyClaim(r, t)
+				return hub.Task{}, lastBusy
 			}
 		}
 	}
 }
 
-func waitForAcquirePoll(ctx context.Context) bool {
+func waitForAcquirePoll(ctx context.Context, stop <-chan struct{}) bool {
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		return false
+	case <-stop:
 		return false
 	case <-timer.C:
 		return true
@@ -147,8 +163,10 @@ func claimResolved(ctx context.Context, c *hub.Client, r Ref, t hub.Task, ttl ti
 			}
 			return hub.Task{}, acquisitionHubFailure(r, err)
 		}
-		return hub.Task{}, cliutil.Contention(
-			"resource:%s: claim failed (held by %s?)", r.Key, orNobody(Holder(t)))
+		if !hub.ClaimRefused(err) {
+			return hub.Task{}, acquisitionHubFailure(r, err)
+		}
+		return hub.Task{}, cliutil.Contention("resource:%s: claim failed (%v)", r.Key, err)
 	}
 
 	confirmed := t
@@ -224,8 +242,14 @@ func Release(c *hub.Client, r Ref, reason string) error {
 	if err != nil {
 		return err
 	}
+	if err := c.Reopen(t.ID, Holder(t)); errors.Is(err, hub.ErrNotHolder) {
+		return cliutil.NotYours("resource:%s: not yours — lease lost before release (%v)", r.Key, err)
+	} else if err != nil {
+		return cliutil.WithReason(cliutil.Internal(
+			"resource:%s: release did not take effect; the lease may still be held (%v)", r.Key, err),
+			"hub-failure")
+	}
 	c.Note(t.ID, fmt.Sprintf("released by %s%s", hub.Actor(), noteSuffix(reason)))
-	c.Reopen(t.ID)
 	return nil
 }
 
@@ -255,7 +279,13 @@ func Heartbeat(c *hub.Client, r Ref) (hub.Task, error) {
 			"resource:%s: heartbeat refused — lease lost or reclaimed (%v)", r.Key, err),
 			"claim-lost")
 	}
-	return c.Show(t.ID)
+	shown, err := c.Show(t.ID)
+	if err != nil {
+		// The renewal took effect; only the new expiry is unknown.
+		t.LeaseExpiresRaw, t.LeaseExpiresAlt = "", ""
+		return t, nil
+	}
+	return shown, nil
 }
 
 func rowOf(t hub.Task, key string) cliutil.LeaseRow {
@@ -295,10 +325,10 @@ func Rows(c *hub.Client) ([]cliutil.LeaseRow, error) {
 	var rows []cliutil.LeaseRow
 	for _, t := range tasks {
 		title := strings.TrimSpace(t.Title)
-		if !strings.HasPrefix(strings.ToLower(title), strings.ToLower(TitlePrefix)) {
+		if len(title) < len(TitlePrefix) || !strings.EqualFold(title[:len(TitlePrefix)], TitlePrefix) {
 			continue
 		}
-		name := strings.TrimSpace(strings.SplitN(title, ":", 2)[1])
+		name := strings.TrimSpace(title[len(TitlePrefix):])
 		rows = append(rows, rowOf(t, name))
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Resource < rows[j].Resource })

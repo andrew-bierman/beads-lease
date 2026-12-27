@@ -66,7 +66,8 @@ beads-lease config show [--json|--global|--project]
 
 - Resource IDs use `resource:<name>` and map to hub tasks titled `Resource lease: <name>`.
 - A positive `--wait` sets one deadline across lookup, registration, polling every 5s, sync about every 30s, the claim, and best-effort follow-up calls. Omitting `--wait` or setting it to `0` makes one immediate attempt without an acquisition deadline. With `acquire --dry-run`, `--wait` is validated and one read-only lookup runs without a deadline.
-- `run` heartbeats while the command runs, stops the command if the lease is lost (expired and reclaimed), propagates the command's exit code, and exits `130` on `SIGINT`/`SIGTERM`.
+- `run` heartbeats while the command runs and retries a failed heartbeat until the lease expires. It stops the command if the lease expires unrenewed or the hub reports it lost, and propagates the command's exit code. It exits `130` when the command dies from `SIGINT`/`SIGTERM` or is interrupted before it starts, and `128+N` when another signal N kills the command.
+- `release` clears the claim in one write conditional on the holder (`bd update --if-assignee`, present in Beads 1.3.4), so it never erases a claim another actor took in the meantime.
 - `-t`/`--ttl` records an advisory hold duration in the task note. `bd` controls the real lease expiry, which `status` and `list` display.
 
 ## Exit codes
@@ -75,7 +76,7 @@ beads-lease config show [--json|--global|--project]
 | --- | --- |
 | `0` | Success |
 | `1` | Internal, hub, or unconfirmed-claim failure |
-| `2` | Ownership or contention (`already-claimed`, `not-claim-holder`; configurable via `contentionExit`) |
+| `2` | Ownership or contention (`already-claimed`, `not-claim-holder`; configurable via `contentionExit`, `1`-`125`) |
 | `64` | Invalid input or configuration |
 | `130` | Interrupted |
 

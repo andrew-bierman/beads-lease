@@ -6,6 +6,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -64,12 +65,10 @@ type Client struct {
 // resolves the coord wrapper path. Both come from configuration.
 func New() (*Client, error) {
 	cfg := config.Load()
-	if cfg.ExplicitActor() == "" {
-		// bd reads BEADS_ACTOR from the environment; pin the default so the
-		// claim bd records is the identity this tool later compares against.
-		if err := os.Setenv("BEADS_ACTOR", cfg.Actor()); err != nil {
-			return nil, err
-		}
+	// bd only reads BEADS_ACTOR; pin the resolved identity (default, or from a
+	// custom actorEnv) so the claim bd records is the one compared against later.
+	if err := os.Setenv("BEADS_ACTOR", cfg.Actor()); err != nil {
+		return nil, err
 	}
 	return &Client{Coord: cfg.ResolveCoord()}, nil
 }
@@ -189,7 +188,9 @@ func coordFailure(command, stderr string, err error) *cliutil.E {
 	if msg == "" {
 		msg = err.Error()
 	}
-	return hubFailure("coord %s failed: %s", command, msg)
+	e := hubFailure("coord %s failed: %s", command, msg)
+	e.Cause = err
+	return e
 }
 
 func hubFailure(format string, args ...any) *cliutil.E {
@@ -304,17 +305,41 @@ func (c *Client) NoteContext(ctx context.Context, id, text string) error {
 	return err
 }
 
-// Reopen clears both status and assignee. bd's `--status open` alone leaves
-// the assignee set, so both updates run unconditionally (a released lease
-// must read as free everywhere).
-func (c *Client) Reopen(id string) {
-	_, _ = c.run("update", id, "--status", "open", "--json")
-	_, _ = c.run("update", id, "--assignee", "", "--json")
+// guardMismatchExit is bd's exit code when an --if-assignee precondition no
+// longer holds; nothing was written.
+const guardMismatchExit = 13
+
+// ErrNotHolder reports that a conditional write found another holder.
+var ErrNotHolder = errors.New("no longer held by this actor")
+
+// Reopen clears status and assignee in one write, only while holder still has
+// the task. A separate lookup or a second write could erase the claim of an
+// actor who took the lease in between. Failures are returned so a release
+// that did not take effect is never reported as success.
+func (c *Client) Reopen(id, holder string) error {
+	_, err := c.run("update", id, "--status", "open", "--assignee", "", "--if-assignee", holder, "--json")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == guardMismatchExit {
+		return fmt.Errorf("%w: %v", ErrNotHolder, err)
+	}
+	return err
+}
+
+// ClaimRefused reports whether bd itself refused the claim (held by another
+// actor or in an unclaimable status), as opposed to a hub that failed.
+func ClaimRefused(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "already claimed") ||
+		strings.Contains(err.Error(), "not claimable"))
 }
 
 // Heartbeat pushes the lease expiry forward (bd: only the holder may).
 func (c *Client) Heartbeat(id string) error {
-	_, err := c.run("heartbeat", id)
+	return c.HeartbeatContext(context.Background(), id)
+}
+
+// HeartbeatContext renews the lease within the context budget.
+func (c *Client) HeartbeatContext(ctx context.Context, id string) error {
+	_, _, err := c.runContext(ctx, "heartbeat", "heartbeat", id)
 	return err
 }
 

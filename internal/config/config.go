@@ -5,7 +5,9 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -217,8 +219,11 @@ func contains(l []string, k string) bool {
 // or invalid one is (nil, warning).
 func readFile(path string) (map[string]any, string) {
 	raw, err := os.ReadFile(path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, ""
+	}
+	if err != nil {
+		return nil, fmt.Sprintf("config %s could not be read (%v); using defaults", path, err)
 	}
 	var overrides map[string]any
 	if err := json.Unmarshal(raw, &overrides); err != nil {
@@ -273,7 +278,8 @@ func (cfg *Config) apply(overrides map[string]any, allow func(string) bool) []st
 	str("lowPriorityLinux", &cfg.LowPriorityLinux, false)
 	str("lowPriorityDarwin", &cfg.LowPriorityDarwin, false)
 	str("protocolDoc", &cfg.ProtocolDoc, false)
-	if f, is := overrides["contentionExit"].(float64); is && ok("contentionExit") && f >= 0 && f <= 125 {
+	// 0 would report a refused claim as success.
+	if f, is := overrides["contentionExit"].(float64); is && ok("contentionExit") && f >= 1 && f <= 125 && f == math.Trunc(f) {
 		cfg.ContentionExit = int(f)
 		applied = append(applied, "contentionExit")
 	}

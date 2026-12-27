@@ -207,3 +207,27 @@ func TestResolveLayersPerKey(t *testing.T) {
 		t.Errorf("no project: %+v", r.Sources)
 	}
 }
+
+// A contention exit of 0 would report a refused acquire as success, and
+// fractions must not truncate into another code.
+func TestContentionExitMustBeNonZeroInteger(t *testing.T) {
+	for _, v := range []string{"0", "0.5", "3.7", "-1", "126"} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		os.WriteFile(path, []byte(`{"contentionExit":`+v+`}`), 0o600)
+		if got, _ := loadFrom(path); got.ContentionExit != 2 {
+			t.Errorf("contentionExit %s accepted as %d", v, got.ContentionExit)
+		}
+	}
+}
+
+// An existing config that cannot be read must warn: silently using defaults
+// can point at a different hub. A missing file stays silent.
+func TestUnreadableConfigWarns(t *testing.T) {
+	dir := t.TempDir() // reading a directory fails for every user, root included
+	if _, warn := loadFrom(dir); !strings.Contains(warn, dir) {
+		t.Errorf("unreadable config warning = %q", warn)
+	}
+	if _, warn := loadFrom(filepath.Join(dir, "missing.json")); warn != "" {
+		t.Errorf("missing config warned: %q", warn)
+	}
+}
