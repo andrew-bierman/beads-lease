@@ -1,8 +1,9 @@
 name: release
 
+# Publishes the archives for a version tag. version.yml starts it on each new tag.
+# By hand: gh workflow run release.yml --ref vX.Y.Z
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,14 +17,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Require a version tag
+        run: |
+          if [[ $GITHUB_REF_TYPE != tag || $GITHUB_REF_NAME != v* ]]; then
+            echo "::error::Run this on a version tag, not on $GITHUB_REF_TYPE $GITHUB_REF_NAME."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: make cross
+      - name: Require the binary to report the tag
+        run: |
+          tar -xzf dist/beads-lease-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          got=$("$RUNNER_TEMP/beads-lease-linux-amd64" version --json | jq -r .version)
+          if [[ $got != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::The binary reports $got, not $GITHUB_REF_NAME."
+            exit 1
+          fi
       - name: publish release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
-            --title "$GITHUB_REF_NAME" --generate-notes
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

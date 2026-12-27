@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -27,7 +28,18 @@ var (
 )
 
 // version is stamped at build time (-ldflags -X); keep as var, not const.
-var version = "0.1.0"
+var version string
+
+func init() {
+	if version != "" {
+		return
+	}
+	version = "dev"
+	// `go install ...@vX.Y.Z` passes no ldflags, but records the tag it built.
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		version = info.Main.Version
+	}
+}
 
 func NewRootCmd(cfg *config.Config, invokedAs string) *cobra.Command {
 	if invokedAs == "" {

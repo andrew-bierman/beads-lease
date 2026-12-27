@@ -28,5 +28,5 @@ Go-live means the fleet can upgrade to a supported release, share a single lease
 ## Release decision
 
 - Require merged fixes, green Linux and macOS CI on the candidate SHA, and recorded isolated-hub results using the supported `coord` and `bd` versions that will run in the fleet.
-- Build the four archives with `make cross` and verify `dist/SHA256SUMS`. The release owner tags the verified SHA and records the release workflow and published assets. See [the release workflow](../.github/workflows/release.yml).
+- Build the four archives with `make cross` and verify `dist/SHA256SUMS`. A merge to `main` publishes them by itself, so hold the merge until these checks are done. See [Releases](../AGENTS.md#releases).
 - Pilot one Linux and one macOS installation after the upgrade and rollback rehearsal passes. Hold broader adoption on duplicate task IDs, ownership mismatches, expired waits that start work, or a failed rollback.
