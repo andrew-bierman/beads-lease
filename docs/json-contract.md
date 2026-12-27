@@ -86,6 +86,6 @@ Failure (`acquire` contention):
 | --- | --- | --- |
 | `0` | `ExitOK` | Operation succeeded (`ok: true`) on `acquire`, `release`, or `heartbeat`, or `--dry-run` check passed. |
 | `1` | `ExitInternal` | `hub-failure` (`coord` failed, or the acquisition deadline expired before a claim started without a last reliable observation of another holder), `claim-unconfirmed` (claim result unavailable by the acquisition deadline on `acquire` or `run`), `internal` (parse or internal error), or `claim-lost` (on `heartbeat` when the lease was lost or reclaimed, or `--dry-run` when inactive). |
-| `2` | `ExitContention` | `already-claimed` on `acquire` or `run` when held by another actor. `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor. Configurable via `contentionExit` (default `2`). |
+| `2` | `ExitContention` | `already-claimed` on `acquire` or `run` when held by another actor. `not-claim-holder` on `release` or `heartbeat` when unregistered or held by another actor. Also `not-claim-holder` when another actor took the lease before `release` wrote. Configurable via `contentionExit` (default `2`, range `1`-`125`). |
 | `64` | `ExitUsage` | `invalid-argument`: `*cliutil.E` errors (such as missing resource name or invalid `--ttl`/`--wait`) print the JSON `error` envelope on stdout and exit `64`. Cobra flag or argument parse errors print to stderr and exit `64` without a JSON envelope. |
-| `130` | `ExitInterrupt` | Interrupted (`SIGINT`/`SIGTERM`). |
+| `130` | `ExitInterrupt` | Interrupted (`SIGINT`/`SIGTERM`). `interrupted` on `run` when stopped before acquiring the lease. |

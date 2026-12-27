@@ -16,6 +16,7 @@ import (
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
 	"github.com/andrew-bierman/beads-lease/internal/config"
+	"github.com/andrew-bierman/beads-lease/internal/lease"
 )
 
 var (
@@ -119,7 +120,8 @@ func resetCommandVars() {
 func isKnown(s string) bool {
 	switch s {
 	case "acquire", "claim", "release", "status", "list", "ls",
-		"heartbeat", "run", "exec", "version", "doctor", "config", "help", "completion":
+		"heartbeat", "run", "exec", "version", "doctor", "config", "help", "completion",
+		cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return true
 	}
 	return false
@@ -150,7 +152,7 @@ func parseCompatArgs(args []string, resFlag, ttlFlag, noteFlag string) (res, ttl
 		rest = rest[1:]
 	}
 	ttl = ttlFlag
-	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+	if ttlFlag == "" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		if _, err := cliutil.ParseTTL(rest[0]); err == nil {
 			ttl = rest[0]
 			rest = rest[1:]
@@ -163,6 +165,15 @@ func parseCompatArgs(args []string, resFlag, ttlFlag, noteFlag string) (res, ttl
 	parts = append(parts, rest...)
 	note = strings.Join(parts, " ")
 	return res, ttl, note
+}
+
+// parseResource normalizes a resource argument, refusing one with no name.
+func parseResource(s string) (lease.Ref, error) {
+	r := lease.Normalize(s)
+	if r.Key == "" {
+		return r, cliutil.Usagef("resource name is required")
+	}
+	return r, nil
 }
 
 func parseWait(s string) (time.Duration, error) {

@@ -75,8 +75,8 @@ const registrationCoord = `case "$*" in
     touch "$HOME/claimed" ;;
   'show '*)
     [ -f "$HOME/claimed" ] && printf '{"id":"%s","status":"in_progress","assignee":"test-actor","lease_expires_at":"2099-01-01T00:00:00Z"}\n' "$2" ;;
-  'update '*' --status open --json') rm "$HOME/claimed" ;;
-  'update '*' --assignee  --json'|'note '*) ;;
+  'update '*' --status open --assignee  --if-assignee test-actor --json') rm "$HOME/claimed" ;;
+  'note '*) ;;
   *) echo "unexpected coord call: $*" >&2; exit 99 ;;
 esac`
 
@@ -182,7 +182,7 @@ func TestAcquireRejectsUnsafeRegistration(t *testing.T) {
 			resource := "kelvin"
 			env := map[string]string{"REG_ID": kelvinTaskID, "REG_TITLE": "Resource lease: kelvin", "REG_RESOURCE": resource}
 			if tc.key == "" {
-				resource = "resource:"
+				s.dir = s.project(`{"titlePrefix":" Resource lease: "}`)
 			} else {
 				env[tc.key] = tc.value
 			}

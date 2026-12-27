@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -27,14 +26,14 @@ var heartbeatCmd = &cobra.Command{
 		if res == "" && len(args) > 0 {
 			res = args[0]
 		}
-		if strings.TrimSpace(res) == "" {
-			return cliutil.Usagef("resource name is required")
+		r, err := parseResource(res)
+		if err != nil {
+			return err
 		}
 		c, err := hub.New()
 		if err != nil {
 			return err
 		}
-		r := lease.Normalize(res)
 		currentRes = r.ID()
 		if hbDryRun {
 			t, err := lease.HeartbeatDryRun(c, r)

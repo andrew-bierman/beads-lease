@@ -19,12 +19,18 @@ var statusCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		currentOp = "status"
+		var r lease.Ref
+		if len(args) > 0 {
+			var err error
+			if r, err = parseResource(args[0]); err != nil {
+				return err
+			}
+		}
 		c, err := hub.New()
 		if err != nil {
 			return err
 		}
 		if len(args) > 0 {
-			r := lease.Normalize(args[0])
 			currentRes = r.ID()
 			row, registered, err := lease.Lookup(c, r)
 			if err != nil {

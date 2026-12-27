@@ -10,13 +10,13 @@ Go-live means the fleet can upgrade to a supported release, share a single lease
   - atomic first registration with duplicate-title ambiguity refusal and the shared-hub proof `TestSharedHubFirstRegistration` (`18a6dda`, #19)
   - refusal of lease operations on closed registry tasks (`0e3bfc1`, #20)
   - single-deadline `--wait` enforcement across lookups, polling, sync, and claim (`f1357e7`, #21)
-- Remaining rig work covers holder-conditional release, child process cleanup on renewal failure, error classification and release receipts, packaged-binary verification against Board Beads, and release archive verification.
+- Remaining rig work covers child process cleanup on renewal failure, error classification and release receipts, packaged-binary verification against Board Beads, and release archive verification.
 
 ## Launch gates in order
 
 1. **Prove lease ownership.**
    - Done on `main`: atomic first registration (`internal/hub/registration.go`) with concurrent first-claim convergence, preserved existing task IDs, fail-closed duplicate detection, and closed-task refusal (#19, #20).
-   - Remaining: complete holder-conditional release and child process cleanup on renewal failure.
+   - Remaining: complete child process cleanup on renewal failure.
 2. **Prove caller-visible behavior.**
    - Done on `main`: single `--wait` acquisition deadline enforced in `internal/lease/lease.go` and `internal/hub/hub.go`, including sub-poll waits, stalled coordination calls, and boundary timing (#21).
    - Remaining: finish queued error classification and release receipt work while keeping v1 envelopes and read-only previews.
