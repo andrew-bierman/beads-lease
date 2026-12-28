@@ -4,7 +4,7 @@
 
 Leases for shared resources when several agents or machines might grab the same thing at once: a deploy slot, a quiet CPU window for benchmarks, a GPU. One Go binary, same CLI on macOS and Linux.
 
-Claims live in [Beads](https://github.com/gastownhall/beads) on your coordination hub, which handles atomic acquire, expiry, heartbeat, and reclaim. `beads-lease` keeps no state of its own. On Linux, [leasehold](https://github.com/chalkworth/leasehold) can sit underneath for queueing and capacity limits; on macOS the claims are the whole system.
+Claims live in [Beads](https://github.com/gastownhall/beads) on your coordination hub, which handles atomic acquire, expiry, heartbeat, and reclaim. beads-lease keeps no state of its own. On Linux, [leasehold](https://github.com/chalkworth/leasehold) can sit underneath for queueing and capacity limits; on macOS the claims are the whole system.
 
 ## Install
 
@@ -59,7 +59,7 @@ beads-lease config show [--json|--global|--project]
 ### Environment
 
 - `BEADS_ACTOR` sets the claiming identity. When unset, `beads-lease` defaults to `lease-<short hostname>`, so a single-agent machine works without setup. Multiple agents on one machine must set distinct `BEADS_ACTOR` values and never reuse another agent's identity.
-- `BEADS_LEASE_COORD` overrides the coordination hub wrapper path (default `~/Code/agent-coordination/bin/coord`). `FLEET_LEASE_COORD` and `BEADLE_COORD` are also accepted at lower precedence.
+- `BEADS_LEASE_COORD` overrides the coordination hub wrapper path; see [isolated hub and identity selection](docs/shared-hub.md#isolated-hub-and-identity-selection) for the default and legacy variable precedence.
 - `BEADS_LEASE_CONFIG` points to a single config file and disables project-level config layering.
 
 ### Semantics
