@@ -162,6 +162,7 @@ func supervise(c *hub.Client, t hub.Task, argv []string, lowPriority bool, sig <
 
 	child := exec.Command(execArgv[0], execArgv[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	prepareCommand(child)
 	if err := child.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "beads-lease: %v\n", err)
 		return cliutil.ExitUsage, false
@@ -173,11 +174,11 @@ func supervise(c *hub.Client, t hub.Task, argv []string, lowPriority bool, sig <
 	for {
 		select {
 		case s := <-sig:
-			_ = child.Process.Signal(s)
+			_ = signalCommand(child, s)
 		case <-done:
 			return childExitCode(child), false
 		case <-lost:
-			_ = child.Process.Kill()
+			_ = killCommand(child)
 			<-done
 			return childExitCode(child), true
 		}
