@@ -25,13 +25,15 @@ var releaseCmd = &cobra.Command{
 		currentOp = "release"
 		currentDryRun = releaseDryRun
 		res := releaseResource
-		reason := releaseReason
 		if res == "" && len(args) > 0 {
 			res, args = args[0], args[1:]
 		}
-		if reason == "" {
-			reason = strings.Join(args, " ")
+		parts := make([]string, 0, 1+len(args))
+		if strings.TrimSpace(releaseReason) != "" {
+			parts = append(parts, strings.TrimSpace(releaseReason))
 		}
+		parts = append(parts, args...)
+		trimmedReason := strings.TrimSpace(strings.Join(parts, " "))
 		r, err := parseResource(res)
 		if err != nil {
 			return err
@@ -41,7 +43,6 @@ var releaseCmd = &cobra.Command{
 			return err
 		}
 		currentRes = r.ID()
-		trimmedReason := strings.TrimSpace(reason)
 		if releaseDryRun {
 			t, err := lease.ReleaseDryRun(c, r)
 			if err != nil {
@@ -59,10 +60,11 @@ var releaseCmd = &cobra.Command{
 			if trimmedReason != "" {
 				reasonText = " — " + trimmedReason
 			}
-			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: resource:%s: would release%s", r.Key, reasonText))
+			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: %s: would release%s", r.ID(), reasonText))
 			return nil
 		}
-		if err := lease.Release(c, r, trimmedReason); err != nil {
+		t, err := lease.ReleaseReceipt(c, r, trimmedReason)
+		if err != nil {
 			return err
 		}
 		cliutil.Emit(&cliutil.Envelope{
@@ -70,7 +72,8 @@ var releaseCmd = &cobra.Command{
 			Resource:  r.ID(),
 			Holder:    hub.Actor(),
 			Note:      trimmedReason,
-		}, jsonOut, fmt.Sprintf("resource:%s: released", r.Key))
+			TaskID:    t.ID,
+		}, jsonOut, fmt.Sprintf("%s: released", r.ID()))
 		return nil
 	},
 }
