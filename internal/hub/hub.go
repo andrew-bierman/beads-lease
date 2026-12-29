@@ -30,16 +30,33 @@ type Task struct {
 	LeaseExpiresRaw string `json:"lease_expires_at"`
 	LeaseExpiresAlt string `json:"leaseExpiresAt"`
 	HeartbeatAtRaw  string `json:"heartbeat_at"`
+	HeartbeatAtAlt  string `json:"heartbeatAt"`
 }
 
 // LeaseExpires parses the lease expiry in whatever shape bd emits.
 func (t Task) LeaseExpires() *time.Time {
-	for _, raw := range []string{t.LeaseExpiresRaw, t.LeaseExpiresAlt} {
+	return parseTimestamp(t.LeaseExpiresRaw, t.LeaseExpiresAlt)
+}
+
+// HeartbeatAt parses the last heartbeat timestamp in whatever shape bd emits.
+func (t Task) HeartbeatAt() *time.Time {
+	return parseTimestamp(t.HeartbeatAtRaw, t.HeartbeatAtAlt)
+}
+
+func parseTimestamp(candidates ...string) *time.Time {
+	for _, raw := range candidates {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
 		}
-		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05.999999", "2006-01-02 15:04:05"} {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999Z07:00",
+			"2006-01-02 15:04:05Z07:00",
+			"2006-01-02 15:04:05.999999",
+			"2006-01-02 15:04:05",
+		} {
 			if v, err := time.Parse(layout, raw); err == nil {
 				return &v
 			}
@@ -110,7 +127,7 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		var err error
 		claimStderr, claimStderrWriter, err = os.Pipe()
 		if err != nil {
-			return "", false, coordFailure(args[0], "", err)
+			return "", false, coordFailure(args[0], "", "", err)
 		}
 		defer claimStderr.Close()
 		defer claimStderrWriter.Close()
@@ -119,6 +136,7 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		cmd.Stdout, cmd.Stderr = &out, &errb
 	}
 	if ctx.Done() != nil {
+		prepareCoordCommand(cmd)
 		cmd.WaitDelay = maxOutputDrain
 	}
 	deadline, timed := ctx.Deadline()
@@ -140,7 +158,7 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", false, commandContextError(operation, false, ctxErr)
 		}
-		return "", false, coordFailure(args[0], "", err)
+		return "", false, coordFailure(args[0], "", "", err)
 	}
 	var claimDiagnostic chan string
 	if claimStderr != nil {
@@ -171,7 +189,7 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 			}
 			diagnostic = <-claimDiagnostic
 		}
-		return out.String(), true, coordFailure(args[0], diagnostic, err)
+		return out.String(), true, coordFailure(args[0], diagnostic, out.String(), err)
 	}
 	return out.String(), true, nil
 }
@@ -183,8 +201,17 @@ func commandContextError(operation string, started bool, err error) error {
 	return fmt.Errorf("coord %s: %w", operation, err)
 }
 
-func coordFailure(command, stderr string, err error) *cliutil.E {
+func coordFailure(command, stderr, stdout string, err error) *cliutil.E {
 	msg := strings.TrimSpace(stderr)
+	if msg == "" && strings.TrimSpace(stdout) != "" {
+		// Native Beads can report diagnostics as JSON on stdout in --json mode.
+		var diagnostic struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal([]byte(stdout), &diagnostic) == nil && strings.TrimSpace(diagnostic.Error) != "" {
+			msg = strings.TrimSpace(diagnostic.Error)
+		}
+	}
 	if msg == "" {
 		msg = err.Error()
 	}
@@ -199,7 +226,12 @@ func hubFailure(format string, args ...any) *cliutil.E {
 
 // List returns the hub's default issue listing.
 func (c *Client) List() ([]Task, error) {
-	out, err := c.run("list", "--json")
+	return c.ListContext(context.Background())
+}
+
+// ListContext returns the hub's default issue listing within the context budget.
+func (c *Client) ListContext(ctx context.Context) ([]Task, error) {
+	out, _, err := c.runContext(ctx, "list", "list", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -328,8 +360,13 @@ func (c *Client) Reopen(id, holder string) error {
 // ClaimRefused reports whether bd itself refused the claim (held by another
 // actor or in an unclaimable status), as opposed to a hub that failed.
 func ClaimRefused(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "already claimed") ||
-		strings.Contains(err.Error(), "not claimable"))
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already claimed") ||
+		strings.Contains(msg, "already-claimed") ||
+		strings.Contains(msg, "not claimable")
 }
 
 // Heartbeat pushes the lease expiry forward (bd: only the holder may).
