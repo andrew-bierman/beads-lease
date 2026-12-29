@@ -40,7 +40,16 @@ func Holder(t hub.Task) string { return t.Holder() }
 // Held reports a live claim: assigned AND in_progress.
 func Held(t hub.Task) bool { return Holder(t) != "" && t.Status == "in_progress" }
 
-const closedRegistryTask = "resource:%s: registry task %s is closed"
+// Expired reports whether t carries a parsed lease expiry at or before now.
+func Expired(t hub.Task) bool { return ExpiredAt(t, time.Now()) }
+
+// ExpiredAt reports whether t carries a parsed lease expiry at or before now.
+func ExpiredAt(t hub.Task, now time.Time) bool {
+	e := t.LeaseExpires()
+	return e != nil && !now.Before(*e)
+}
+
+const closedRegistryTask = "%s: registry task %s is closed"
 
 func noteSuffix(note string) string {
 	if strings.TrimSpace(note) == "" {
@@ -106,19 +115,24 @@ func acquire(ctx context.Context, c *hub.Client, r Ref, ttl time.Duration, note 
 			return hub.Task{}, err
 		}
 		if t.Status == "closed" {
-			return hub.Task{}, cliutil.Contention(closedRegistryTask, r.Key, t.ID)
+			return hub.Task{}, cliutil.Contention(closedRegistryTask, r.ID(), t.ID)
 		}
 		if fresh {
-			fmt.Fprintf(os.Stderr, "registered resource:%s (task %s)\n", r.Key, t.ID)
+			fmt.Fprintf(os.Stderr, "registered %s (task %s)\n", r.ID(), t.ID)
 		}
-		if !Held(t) || Holder(t) == actor {
+		if !Held(t) || Holder(t) == actor || Expired(t) {
 			claimed, err := claimResolved(ctx, c, r, t, ttl, actor, note)
 			var refused *cliutil.E
 			if err == nil || !errors.As(err, &refused) || refused.Reason != "already-claimed" {
 				return claimed, err
 			}
-			// Another actor won between lookup and claim: keep waiting.
-			lastBusy = err
+			// Another actor won between lookup and claim, or client clock skew
+			// triggered an early reclaim attempt that the hub authoritatively refused.
+			if Held(t) && Holder(t) != actor {
+				lastBusy = busyClaim(r, t)
+			} else {
+				lastBusy = err
+			}
 		} else {
 			lastBusy = busyClaim(r, t)
 		}
@@ -158,15 +172,15 @@ func claimResolved(ctx context.Context, c *hub.Client, r Ref, t hub.Task, ttl ti
 		if errors.As(err, &deadline) {
 			if deadline.Started {
 				return hub.Task{}, cliutil.WithReason(cliutil.Internal(
-					"resource:%s: acquisition deadline exceeded before claim confirmation. The write may have taken effect. Refresh the hub view if needed, then recheck ownership with beads-lease status %s before retrying.",
-					r.Key, r.Key), "claim-unconfirmed")
+					"%s: acquisition deadline exceeded before claim confirmation. The write may have taken effect. Refresh the hub view if needed, then recheck ownership with %s status %s before retrying.",
+					r.ID(), config.Load().Name, r.Key), "claim-unconfirmed")
 			}
 			return hub.Task{}, acquisitionHubFailure(r, err)
 		}
 		if !hub.ClaimRefused(err) {
 			return hub.Task{}, acquisitionHubFailure(r, err)
 		}
-		return hub.Task{}, cliutil.Contention("resource:%s: claim failed (%v)", r.Key, err)
+		return hub.Task{}, cliutil.Contention("%s: claim failed (%v)", r.ID(), err)
 	}
 
 	confirmed := t
@@ -183,13 +197,13 @@ func claimResolved(ctx context.Context, c *hub.Client, r Ref, t hub.Task, ttl ti
 }
 
 func acquisitionHubFailure(r Ref, err error) *cliutil.E {
-	return cliutil.WithReason(cliutil.Internal("resource:%s: %v", r.Key, err), "hub-failure")
+	return cliutil.WithReason(cliutil.Internal("%s: %v", r.ID(), err), "hub-failure")
 }
 
 func busyClaim(r Ref, t hub.Task) *cliutil.E {
 	return cliutil.Contention(
-		"resource:%s: already-claimed by %s%s — defer heavy work or message them (beads-lease status %s re-checks)",
-		r.Key, Holder(t), ExpirySuffix(t), r.Key)
+		"%s: already-claimed by %s%s — defer heavy work or message them (%s status %s re-checks)",
+		r.ID(), Holder(t), ExpirySuffix(t), config.Load().Name, r.Key)
 }
 
 // AcquireDryRun validates whether the caller could acquire r using only
@@ -203,9 +217,9 @@ func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
 		return hub.Task{}, false, err
 	}
 	if found && t.Status == "closed" {
-		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.Key, t.ID)
+		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.ID(), t.ID)
 	}
-	if found && Held(t) && Holder(t) != actor {
+	if found && Held(t) && Holder(t) != actor && !Expired(t) {
 		return hub.Task{}, true, busyClaim(r, t)
 	}
 	return t, found, nil
@@ -217,15 +231,15 @@ func requireOwnedClaim(c *hub.Client, r Ref, unregisteredDetail string) (hub.Tas
 		return hub.Task{}, err
 	}
 	if !found {
-		return hub.Task{}, cliutil.NotYours("resource:%s: %s", r.Key, unregisteredDetail)
+		return hub.Task{}, cliutil.NotYours("%s: %s", r.ID(), unregisteredDetail)
 	}
 	if t.Status == "closed" {
-		return hub.Task{}, cliutil.NotYours(closedRegistryTask, r.Key, t.ID)
+		return hub.Task{}, cliutil.NotYours(closedRegistryTask, r.ID(), t.ID)
 	}
 	h := Holder(t)
 	if h != hub.Actor() {
-		return hub.Task{}, cliutil.NotYours("resource:%s: not yours (held by '%s') — refusing",
-			r.Key, orNobody(h))
+		return hub.Task{}, cliutil.NotYours("%s: not yours (held by '%s') — refusing",
+			r.ID(), orNobody(h))
 	}
 	return t, nil
 }
@@ -236,21 +250,28 @@ func ReleaseDryRun(c *hub.Client, r Ref) (hub.Task, error) {
 	return requireOwnedClaim(c, r, "nothing to release (never registered)")
 }
 
-// Release ends the caller's own claim; anyone else's is refused.
-func Release(c *hub.Client, r Ref, reason string) error {
+// ReleaseReceipt ends the caller's own claim and returns the released task;
+// anyone else's is refused.
+func ReleaseReceipt(c *hub.Client, r Ref, reason string) (hub.Task, error) {
 	t, err := requireOwnedClaim(c, r, "nothing to release (never registered)")
 	if err != nil {
-		return err
+		return hub.Task{}, err
 	}
 	if err := c.Reopen(t.ID, Holder(t)); errors.Is(err, hub.ErrNotHolder) {
-		return cliutil.NotYours("resource:%s: not yours — lease lost before release (%v)", r.Key, err)
+		return hub.Task{}, cliutil.NotYours("%s: not yours — lease lost before release (%v)", r.ID(), err)
 	} else if err != nil {
-		return cliutil.WithReason(cliutil.Internal(
-			"resource:%s: release did not take effect; the lease may still be held (%v)", r.Key, err),
+		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
+			"%s: release did not take effect; the lease may still be held (%v)", r.ID(), err),
 			"hub-failure")
 	}
 	c.Note(t.ID, fmt.Sprintf("released by %s%s", hub.Actor(), noteSuffix(reason)))
-	return nil
+	return t, nil
+}
+
+// Release ends the caller's own claim; anyone else's is refused.
+func Release(c *hub.Client, r Ref, reason string) error {
+	_, err := ReleaseReceipt(c, r, reason)
+	return err
 }
 
 // HeartbeatDryRun verifies that r is registered and actively held by the caller
@@ -262,7 +283,7 @@ func HeartbeatDryRun(c *hub.Client, r Ref) (hub.Task, error) {
 	}
 	if !Held(t) {
 		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
-			"resource:%s: lease is not active (status %s)", r.Key, orNobody(t.Status)),
+			"%s: lease is not active (status %s)", r.ID(), orNobody(t.Status)),
 			"claim-lost")
 	}
 	return t, nil
@@ -274,9 +295,14 @@ func Heartbeat(c *hub.Client, r Ref) (hub.Task, error) {
 	if err != nil {
 		return hub.Task{}, err
 	}
+	if !Held(t) {
+		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
+			"%s: lease is not active (status %s)", r.ID(), orNobody(t.Status)),
+			"claim-lost")
+	}
 	if err := c.Heartbeat(t.ID); err != nil {
 		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
-			"resource:%s: heartbeat refused — lease lost or reclaimed (%v)", r.Key, err),
+			"%s: heartbeat refused — lease lost or reclaimed (%v)", r.ID(), err),
 			"claim-lost")
 	}
 	shown, err := c.Show(t.ID)
