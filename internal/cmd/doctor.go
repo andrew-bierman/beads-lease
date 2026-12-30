@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -63,41 +65,55 @@ func runChecks(cfg *config.Config) []Check {
 }
 
 func configCheck() Check {
-	path := config.Path()
-	if _, err := os.Stat(path); err != nil {
-		return Check{Name: "config", Status: "ok", Detail: "no config file at " + path + "; using defaults"}
-	}
-	if warn := config.LoadWarning(); warn != "" {
-		return Check{Name: "config", Status: "warn", Detail: warn,
-			Fix: "fix or remove " + path + " (defaults are used meanwhile)"}
-	}
-	if pp := config.Loaded().ProjectPath; pp != "" {
-		return Check{Name: "config", Status: "ok", Detail: "parsed " + path + " with project file " + pp}
-	}
-	return Check{Name: "config", Status: "ok", Detail: "parsed " + path}
+	return configCheckFor(config.Loaded(), config.LoadWarning())
 }
 
-func hubCheck(c *hub.Client) Check {
-	type res struct {
-		n   int
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		tasks, err := c.List()
-		ch <- res{len(tasks), err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return Check{Name: "hub", Status: "fail", Detail: r.err.Error(),
-				Fix: "run the coord wrapper's list --json by hand and check bd/dolt"}
+func configCheckFor(r *config.Resolution, warn string) Check {
+	path := r.GlobalPath
+	_, globalErr := os.Stat(path)
+	hasGlobal := globalErr == nil
+	if warn != "" {
+		target := path
+		switch {
+		case !hasGlobal && r.ProjectPath != "":
+			target = r.ProjectPath
+		case hasGlobal && r.ProjectPath != "":
+			target = path + " or " + r.ProjectPath
 		}
-		return Check{Name: "hub", Status: "ok", Detail: fmt.Sprintf("coord list --json answered (%d issues)", r.n)}
-	case <-time.After(10 * time.Second):
-		return Check{Name: "hub", Status: "fail", Detail: "coord list --json timed out after 10s",
-			Fix: "check hub connectivity"}
+		return Check{Name: "config", Status: "warn", Detail: warn,
+			Fix: "fix or remove " + target + " (defaults are used meanwhile)"}
 	}
+	switch {
+	case hasGlobal && r.ProjectPath != "":
+		return Check{Name: "config", Status: "ok", Detail: "parsed " + path + " with project file " + r.ProjectPath}
+	case hasGlobal:
+		return Check{Name: "config", Status: "ok", Detail: "parsed " + path}
+	case r.ProjectPath != "":
+		return Check{Name: "config", Status: "ok", Detail: "using defaults with project file " + r.ProjectPath}
+	default:
+		return Check{Name: "config", Status: "ok", Detail: "no config file at " + path + "; using defaults"}
+	}
+}
+
+const hubCheckTimeout = 10 * time.Second
+
+func hubCheck(c *hub.Client) Check {
+	return hubCheckWithTimeout(c, hubCheckTimeout)
+}
+
+func hubCheckWithTimeout(c *hub.Client, timeout time.Duration) Check {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tasks, err := c.ListContext(ctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return Check{Name: "hub", Status: "fail", Detail: fmt.Sprintf("coord list --json timed out after %s", timeout),
+				Fix: "check hub connectivity"}
+		}
+		return Check{Name: "hub", Status: "fail", Detail: err.Error(),
+			Fix: "run the coord wrapper's list --json by hand and check bd/dolt"}
+	}
+	return Check{Name: "hub", Status: "ok", Detail: fmt.Sprintf("coord list --json answered (%d issues)", len(tasks))}
 }
 
 var doctorCmd = &cobra.Command{
