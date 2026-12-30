@@ -115,16 +115,15 @@ esac`)
 	})
 }
 
-func TestAcquireDryRunExpiredLeaseIsReclaimable(t *testing.T) {
+func TestAcquireDryRunRefusesExpiredLeaseUntilReclaimed(t *testing.T) {
 	t.Setenv("BEADS_ACTOR", "agent-a")
 	c, _ := writeFakeCoord(t, `[
 		{"id":"bl-expired","title":"Resource lease: expired-slot","assignee":"crashed-agent","status":"in_progress","lease_expires_at":"2020-01-01T00:00:00Z"},
 		{"id":"bl-live","title":"Resource lease: live-slot","assignee":"active-agent","status":"in_progress","lease_expires_at":"2099-01-01T00:00:00Z"}
 	]`)
 
-	task, found, err := AcquireDryRun(c, Normalize("expired-slot"))
-	if err != nil || !found || task.ID != "bl-expired" {
-		t.Fatalf("AcquireDryRun(expired-slot) = (%+v, %v, %v), want reclaimable task bl-expired", task, found, err)
+	if _, _, err := AcquireDryRun(c, Normalize("expired-slot")); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("AcquireDryRun(expired-slot) error = %v, want already-claimed naming the expiry", err)
 	}
 	if _, _, err := AcquireDryRun(c, Normalize("live-slot")); err == nil {
 		t.Fatal("AcquireDryRun(live-slot) expected already-claimed error")

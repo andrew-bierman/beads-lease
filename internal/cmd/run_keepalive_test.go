@@ -164,6 +164,26 @@ esac`)
 	t.Fatal("timed out waiting for keepAlive to recover after transient show failure")
 }
 
+func TestKeepAliveSurvivesExpiryWhileHeartbeatsSucceed(t *testing.T) {
+	t.Setenv("BEADS_ACTOR", "agent-a")
+	c, _ := writeCmdCoord(t, `
+case "$1" in
+  heartbeat) exit 0 ;;
+  show) echo "show failed" >&2; exit 1 ;;
+esac`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	task := hub.Task{
+		ID:              "x-1",
+		Status:          "in_progress",
+		LeaseExpiresRaw: time.Now().Add(1500 * time.Millisecond).UTC().Format(time.RFC3339Nano),
+	}
+	if keepAlive(ctx, c, task) {
+		t.Fatal("keepAlive reported lease loss although every heartbeat succeeded")
+	}
+}
+
 func TestKeepAliveStopsImmediatelyOnErrNotHolder(t *testing.T) {
 	t.Setenv("BEADS_ACTOR", "agent-a")
 	c, _ := writeCmdCoord(t, `

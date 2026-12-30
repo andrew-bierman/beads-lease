@@ -219,7 +219,9 @@ func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
 	if found && t.Status == "closed" {
 		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.ID(), t.ID)
 	}
-	if found && Held(t) && Holder(t) != actor && !Expired(t) {
+	// An expired lease still refuses: native bd only frees it through `bd reclaim`,
+	// so a read-only check must not promise success.
+	if found && Held(t) && Holder(t) != actor {
 		return hub.Task{}, true, busyClaim(r, t)
 	}
 	return t, found, nil

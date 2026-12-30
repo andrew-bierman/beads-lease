@@ -207,7 +207,7 @@ func keepAlive(ctx context.Context, c *hub.Client, t hub.Task) bool {
 	}
 	var ttl time.Duration // full lease TTL, learned after the first renewal
 	cadence := unknownCadence
-	attempted := false
+	var lastErr error
 	// Re-claiming a lease we already hold does not renew it, so the first
 	// heartbeat is immediate.
 	for next := time.Duration(0); ; {
@@ -226,11 +226,13 @@ func keepAlive(ctx context.Context, c *hub.Client, t hub.Task) bool {
 		budget := cadence
 		if left := expiry.Sub(start); left > 0 {
 			budget = min(budget, left)
-		} else if ttl > 0 || (attempted && !expiry.IsZero()) {
+		} else if ttl > 0 || (lastErr != nil && !expiry.IsZero()) {
+			// A lapsed preserved expiry is only a loss after a failed beat: a
+			// successful one renewed the lease even if its TTL is unreadable.
 			return true
 		}
-		attempted = true
 		err := beat(ctx, c, t.ID, budget)
+		lastErr = err
 		if ctx.Err() != nil {
 			return false
 		}
