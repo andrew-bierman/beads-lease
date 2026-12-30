@@ -23,6 +23,9 @@ var heartbeatCmd = &cobra.Command{
 		currentOp = "heartbeat"
 		currentDryRun = hbDryRun
 		res := hbResource
+		if res != "" && len(args) > 0 {
+			return cliutil.Usagef("heartbeat takes either --resource or a positional resource, not both")
+		}
 		if res == "" && len(args) > 0 {
 			res = args[0]
 		}
@@ -48,7 +51,7 @@ var heartbeatCmd = &cobra.Command{
 				ExpiresAt: t.LeaseExpires(),
 				TaskID:    t.ID,
 			}
-			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: resource:%s: would refresh lease%s", r.Key, lease.ExpirySuffix(t)))
+			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: %s: would refresh lease%s", r.ID(), lease.ExpirySuffix(t)))
 			return nil
 		}
 		t, err := lease.Heartbeat(c, r)
@@ -59,7 +62,7 @@ var heartbeatCmd = &cobra.Command{
 			Operation: "heartbeat", Resource: r.ID(), Holder: hub.Actor(),
 			ExpiresAt: t.LeaseExpires(), TaskID: t.ID,
 		}
-		cliutil.Emit(env, jsonOut, fmt.Sprintf("resource:%s: lease refreshed%s", r.Key, lease.ExpirySuffix(t)))
+		cliutil.Emit(env, jsonOut, fmt.Sprintf("%s: lease refreshed%s", r.ID(), lease.ExpirySuffix(t)))
 		return nil
 	},
 }

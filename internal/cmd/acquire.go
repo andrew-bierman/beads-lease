@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/andrew-bierman/beads-lease/internal/cliutil"
+	"github.com/andrew-bierman/beads-lease/internal/config"
 	"github.com/andrew-bierman/beads-lease/internal/hub"
 	"github.com/andrew-bierman/beads-lease/internal/lease"
 )
@@ -67,8 +68,8 @@ var acquireCmd = &cobra.Command{
 			if trimmedNote != "" {
 				noteText = " — " + trimmedNote
 			}
-			text := fmt.Sprintf("dry-run: resource:%s: would claim for %s (~%s%s)",
-				r.Key, hub.Actor(), ttlHuman, noteText)
+			text := fmt.Sprintf("dry-run: %s: would claim for %s (~%s%s)",
+				r.ID(), hub.Actor(), ttlHuman, noteText)
 			cliutil.Emit(env, jsonOut, text)
 			return nil
 		}
@@ -85,8 +86,8 @@ var acquireCmd = &cobra.Command{
 			ExpiresAt: t.LeaseExpires(),
 			TaskID:    t.ID,
 		}
-		text := fmt.Sprintf("resource:%s: claimed by %s%s. Release with: beads-lease release %s",
-			r.Key, hub.Actor(), lease.ExpirySuffix(t), r.Key)
+		text := fmt.Sprintf("%s: claimed by %s%s. Release with: %s release %s",
+			r.ID(), hub.Actor(), lease.ExpirySuffix(t), config.Load().Name, r.Key)
 		cliutil.Emit(env, jsonOut, text)
 		return nil
 	},

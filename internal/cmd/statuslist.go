@@ -11,7 +11,13 @@ import (
 	"github.com/andrew-bierman/beads-lease/internal/lease"
 )
 
-var statusFull bool
+var (
+	statusFull     bool
+	statusResource string
+	filterHeld     bool
+	filterFree     bool
+	filterMine     bool
+)
 
 var statusCmd = &cobra.Command{
 	Use:   "status [resource]",
@@ -19,10 +25,18 @@ var statusCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		currentOp = "status"
-		var r lease.Ref
+		res := statusResource
+		hasResource := res != ""
 		if len(args) > 0 {
+			if hasResource {
+				return cliutil.Usagef("status takes either --resource or a positional resource, not both")
+			}
+			res, hasResource = args[0], true
+		}
+		var r lease.Ref
+		if hasResource {
 			var err error
-			if r, err = parseResource(args[0]); err != nil {
+			if r, err = parseResource(res); err != nil {
 				return err
 			}
 		}
@@ -30,7 +44,7 @@ var statusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if len(args) > 0 {
+		if hasResource {
 			currentRes = r.ID()
 			row, registered, err := lease.Lookup(c, r)
 			if err != nil {
@@ -48,6 +62,7 @@ var statusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		rows = filterRows(rows, filterHeld, filterFree, filterMine, hub.Actor())
 		env := &cliutil.Envelope{Operation: "status", Leases: rows, Hub: c.Coord, ProjectDir: config.ProjectDir()}
 		cliutil.Emit(env, jsonOut, table(rows, statusFull))
 		return nil
@@ -68,10 +83,32 @@ var listCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		rows = filterRows(rows, filterHeld, filterFree, filterMine, hub.Actor())
 		env := &cliutil.Envelope{Operation: "list", Leases: rows, Hub: c.Coord, ProjectDir: config.ProjectDir()}
 		cliutil.Emit(env, jsonOut, table(rows, statusFull))
 		return nil
 	},
+}
+
+// filterRows narrows a lease listing to held/free and/or the current actor.
+func filterRows(rows []cliutil.LeaseRow, held, free, mine bool, actor string) []cliutil.LeaseRow {
+	if !held && !free && !mine {
+		return rows
+	}
+	out := make([]cliutil.LeaseRow, 0, len(rows))
+	for _, row := range rows {
+		if held && row.State != "held" {
+			continue
+		}
+		if free && row.State != "free" {
+			continue
+		}
+		if mine && row.Holder != actor {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func statusText(row cliutil.LeaseRow, registered bool) string {
@@ -96,4 +133,10 @@ func statusText(row cliutil.LeaseRow, registered bool) string {
 func init() {
 	statusCmd.Flags().BoolVarP(&statusFull, "full", "f", false, "include status and task id")
 	listCmd.Flags().BoolVarP(&statusFull, "full", "f", false, "include status and task id")
+	statusCmd.Flags().StringVarP(&statusResource, "resource", "r", "", "resource name (or pass positionally)")
+	for _, cmd := range []*cobra.Command{statusCmd, listCmd} {
+		cmd.Flags().BoolVar(&filterHeld, "held", false, "show only leases currently held")
+		cmd.Flags().BoolVar(&filterFree, "free", false, "show only free resources")
+		cmd.Flags().BoolVar(&filterMine, "mine", false, "show only leases held by the current actor")
+	}
 }
