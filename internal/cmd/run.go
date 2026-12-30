@@ -80,7 +80,8 @@ hold must not keep running.`,
 			if err := lease.Release(c, r, "run interrupted before start"); err != nil {
 				fmt.Fprintf(os.Stderr, "beads-lease: release failed: %v\n", err)
 			}
-			return cliutil.ChildExit(cliutil.ExitInterrupt)
+			return cliutil.WithReason(&cliutil.E{Code: cliutil.ExitInterrupt,
+				Msg: "interrupted before the command started"}, "interrupted")
 		}
 		fmt.Fprintf(os.Stderr, "resource:%s: held by %s for: %s%s\n",
 			r.Key, hub.Actor(), strings.Join(argv, " "), lease.ExpirySuffix(t))
@@ -93,7 +94,8 @@ hold must not keep running.`,
 			fmt.Fprintf(os.Stderr, "resource:%s: released (rc=%d)\n", r.Key, rc)
 		}
 		if lost {
-			return cliutil.Internal("resource:%s: ownership lost — worker stopped", r.Key)
+			return cliutil.WithReason(cliutil.Internal(
+				"resource:%s: ownership lost — worker stopped", r.Key), "claim-lost")
 		}
 		if rc != 0 {
 			return cliutil.ChildExit(rc)
@@ -135,13 +137,15 @@ func acquireInterruptible(sig <-chan os.Signal, c *hub.Client, r lease.Ref, ttl 
 // worker lives and stops the worker if the lease is lost.
 func supervise(c *hub.Client, t hub.Task, argv []string, lowPriority bool, sig <-chan os.Signal) (int, bool) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	lost := make(chan struct{})
+	lost, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(stopped)
 		if keepAlive(ctx, c, t) {
 			close(lost)
 		}
 	}()
+	// The caller releases the lease next: no heartbeat may still be in flight.
+	defer func() { cancel(); <-stopped }()
 
 	execArgv := argv
 	if lowPriority {
@@ -191,8 +195,10 @@ func supervise(c *hub.Client, t hub.Task, argv []string, lowPriority bool, sig <
 // known expiry ahead, the first failure is a loss.
 func keepAlive(ctx context.Context, c *hub.Client, t hub.Task) bool {
 	const unknownCadence = 45 * time.Second
+	// expiry is the last granted expiry known to be ahead; zero when unknown.
+	// One already past at the start (client clock ahead) counts as unknown.
 	var expiry time.Time
-	if e := t.LeaseExpires(); e != nil {
+	if e := t.LeaseExpires(); e != nil && e.After(time.Now()) {
 		expiry = *e
 	}
 	var ttl time.Duration // full lease TTL, learned after the first renewal
@@ -207,10 +213,12 @@ func keepAlive(ctx context.Context, c *hub.Client, t hub.Task) bool {
 		}
 		start := time.Now()
 		budget := cadence
-		if left := expiry.Sub(start); left > 0 {
+		if !expiry.IsZero() {
+			left := expiry.Sub(start)
+			if left <= 0 {
+				return true
+			}
 			budget = min(budget, left)
-		} else if ttl > 0 {
-			return true
 		}
 		err := beat(ctx, c, t.ID, budget)
 		if ctx.Err() != nil {
@@ -224,7 +232,17 @@ func keepAlive(ctx context.Context, c *hub.Client, t hub.Task) bool {
 					cadence = min(max(ttl/3, time.Second), 60*time.Second)
 				}
 			}
-			expiry, next = start.Add(ttl), cadence
+			next = cadence
+			switch left := time.Until(expiry); {
+			case ttl > 0:
+				expiry = start.Add(ttl)
+			case left > 3*time.Second:
+				// Renewed, TTL still unknown: the earlier grant is a lower
+				// bound, so try again well before it runs out.
+				next = min(cadence, left/3)
+			default:
+				expiry = time.Time{}
+			}
 			continue
 		}
 		left := time.Until(expiry)
@@ -252,6 +270,8 @@ func beat(ctx context.Context, c *hub.Client, taskID string, budget time.Duratio
 }
 
 // leaseTTL asks the hub how long a just-renewed lease lasts (0 when unknown).
+// Both ends come from the hub when it reports the heartbeat time, so a skewed
+// client clock does not stretch or shrink the TTL.
 func leaseTTL(ctx context.Context, c *hub.Client, taskID string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -262,6 +282,9 @@ func leaseTTL(ctx context.Context, c *hub.Client, taskID string) (time.Duration,
 	e := t.LeaseExpires()
 	if e == nil {
 		return 0, fmt.Errorf("no lease expiry recorded")
+	}
+	if beat := t.HeartbeatAt(); beat != nil && e.After(*beat) {
+		return e.Sub(*beat), nil
 	}
 	return max(0, time.Until(*e)), nil
 }

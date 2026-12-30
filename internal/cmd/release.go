@@ -29,9 +29,8 @@ var releaseCmd = &cobra.Command{
 		if res == "" && len(args) > 0 {
 			res, args = args[0], args[1:]
 		}
-		if reason == "" {
-			reason = strings.Join(args, " ")
-		}
+		// Words after the resource join -m, as they do for acquire and run.
+		reason = strings.TrimSpace(strings.Join(append([]string{reason}, args...), " "))
 		r, err := parseResource(res)
 		if err != nil {
 			return err
@@ -62,7 +61,8 @@ var releaseCmd = &cobra.Command{
 			cliutil.Emit(env, jsonOut, fmt.Sprintf("dry-run: resource:%s: would release%s", r.Key, reasonText))
 			return nil
 		}
-		if err := lease.Release(c, r, trimmedReason); err != nil {
+		t, err := lease.ReleaseTask(c, r, trimmedReason)
+		if err != nil {
 			return err
 		}
 		cliutil.Emit(&cliutil.Envelope{
@@ -70,6 +70,7 @@ var releaseCmd = &cobra.Command{
 			Resource:  r.ID(),
 			Holder:    hub.Actor(),
 			Note:      trimmedReason,
+			TaskID:    t.ID,
 		}, jsonOut, fmt.Sprintf("resource:%s: released", r.Key))
 		return nil
 	},

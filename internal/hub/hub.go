@@ -34,7 +34,14 @@ type Task struct {
 
 // LeaseExpires parses the lease expiry in whatever shape bd emits.
 func (t Task) LeaseExpires() *time.Time {
-	for _, raw := range []string{t.LeaseExpiresRaw, t.LeaseExpiresAlt} {
+	return parseTime(t.LeaseExpiresRaw, t.LeaseExpiresAlt)
+}
+
+// HeartbeatAt is when the hub last renewed the lease (nil when not reported).
+func (t Task) HeartbeatAt() *time.Time { return parseTime(t.HeartbeatAtRaw) }
+
+func parseTime(values ...string) *time.Time {
+	for _, raw := range values {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
@@ -102,24 +109,25 @@ func (c *Client) run(args ...string) (string, error) {
 func (c *Client) runContext(ctx context.Context, operation string, args ...string) (string, bool, error) {
 	cmd := exec.CommandContext(ctx, c.Coord, args...)
 	var out, errb strings.Builder
-	var claimStderr, claimStderrWriter *os.File
+	var claimOutput, claimOutputWriter *os.File
 	if operation == "claim" && ctx.Done() != nil {
 		// A claim is confirmed by the wrapper's exit status. Give it a
 		// file descriptor directly so Wait never drains descendant output.
-		// Stdout is unused. Capture stderr separately for a failed claim.
+		// Both streams share it and are only read for a failed claim.
 		var err error
-		claimStderr, claimStderrWriter, err = os.Pipe()
+		claimOutput, claimOutputWriter, err = os.Pipe()
 		if err != nil {
 			return "", false, coordFailure(args[0], "", err)
 		}
-		defer claimStderr.Close()
-		defer claimStderrWriter.Close()
-		cmd.Stderr = claimStderrWriter
+		defer claimOutput.Close()
+		defer claimOutputWriter.Close()
+		cmd.Stdout, cmd.Stderr = claimOutputWriter, claimOutputWriter
 	} else {
 		cmd.Stdout, cmd.Stderr = &out, &errb
 	}
 	if ctx.Done() != nil {
 		cmd.WaitDelay = maxOutputDrain
+		killTreeOnCancel(cmd)
 	}
 	deadline, timed := ctx.Deadline()
 	if err := ctx.Err(); err != nil {
@@ -143,11 +151,11 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 		return "", false, coordFailure(args[0], "", err)
 	}
 	var claimDiagnostic chan string
-	if claimStderr != nil {
-		claimStderrWriter.Close()
+	if claimOutput != nil {
+		claimOutputWriter.Close()
 		claimDiagnostic = make(chan string, 1)
 		go func() {
-			diagnostic, _ := io.ReadAll(claimStderr)
+			diagnostic, _ := io.ReadAll(claimOutput)
 			claimDiagnostic <- string(diagnostic)
 		}()
 	}
@@ -161,15 +169,17 @@ func (c *Client) runContext(ctx context.Context, operation string, args ...strin
 
 	if err != nil {
 		diagnostic := errb.String()
-		if claimStderr != nil {
+		if claimOutput != nil {
 			drainUntil := time.Now().Add(maxOutputDrain)
 			if timed && deadline.Before(drainUntil) {
 				drainUntil = deadline
 			}
-			if claimStderr.SetReadDeadline(drainUntil) != nil {
-				claimStderr.Close()
+			if claimOutput.SetReadDeadline(drainUntil) != nil {
+				claimOutput.Close()
 			}
 			diagnostic = <-claimDiagnostic
+		} else if strings.TrimSpace(diagnostic) == "" {
+			diagnostic = jsonError(out.String())
 		}
 		return out.String(), true, coordFailure(args[0], diagnostic, err)
 	}
@@ -193,13 +203,36 @@ func coordFailure(command, stderr string, err error) *cliutil.E {
 	return e
 }
 
+// jsonError extracts bd's --json failure message, which it prints on stdout.
+func jsonError(out string) string {
+	var body struct {
+		Error  string `json:"error"`
+		Failed []struct {
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if json.Unmarshal([]byte(out), &body) != nil {
+		return ""
+	}
+	msg := body.Error
+	for _, f := range body.Failed {
+		msg += ": " + f.Error
+	}
+	return msg
+}
+
 func hubFailure(format string, args ...any) *cliutil.E {
 	return cliutil.WithReason(cliutil.Internal(format, args...), "hub-failure")
 }
 
 // List returns the hub's default issue listing.
 func (c *Client) List() ([]Task, error) {
-	out, err := c.run("list", "--json")
+	return c.ListContext(context.Background())
+}
+
+// ListContext is List within the context budget.
+func (c *Client) ListContext(ctx context.Context) ([]Task, error) {
+	out, _, err := c.runContext(ctx, "list", "list", "--json")
 	if err != nil {
 		return nil, err
 	}

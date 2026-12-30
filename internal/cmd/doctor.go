@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -64,40 +65,35 @@ func runChecks(cfg *config.Config) []Check {
 
 func configCheck() Check {
 	path := config.Path()
-	if _, err := os.Stat(path); err != nil {
-		return Check{Name: "config", Status: "ok", Detail: "no config file at " + path + "; using defaults"}
-	}
+	_, statErr := os.Stat(path)
+	// A project file can warn or apply without any global file.
 	if warn := config.LoadWarning(); warn != "" {
 		return Check{Name: "config", Status: "warn", Detail: warn,
-			Fix: "fix or remove " + path + " (defaults are used meanwhile)"}
+			Fix: "fix or remove the file named above (defaults are used meanwhile)"}
+	}
+	detail := "parsed " + path
+	if statErr != nil {
+		detail = "no config file at " + path + "; using defaults"
 	}
 	if pp := config.Loaded().ProjectPath; pp != "" {
-		return Check{Name: "config", Status: "ok", Detail: "parsed " + path + " with project file " + pp}
+		detail += " with project file " + pp
 	}
-	return Check{Name: "config", Status: "ok", Detail: "parsed " + path}
+	return Check{Name: "config", Status: "ok", Detail: detail}
 }
 
 func hubCheck(c *hub.Client) Check {
-	type res struct {
-		n   int
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		tasks, err := c.List()
-		ch <- res{len(tasks), err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return Check{Name: "hub", Status: "fail", Detail: r.err.Error(),
-				Fix: "run the coord wrapper's list --json by hand and check bd/dolt"}
-		}
-		return Check{Name: "hub", Status: "ok", Detail: fmt.Sprintf("coord list --json answered (%d issues)", r.n)}
-	case <-time.After(10 * time.Second):
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tasks, err := c.ListContext(ctx)
+	switch {
+	case ctx.Err() != nil:
 		return Check{Name: "hub", Status: "fail", Detail: "coord list --json timed out after 10s",
 			Fix: "check hub connectivity"}
+	case err != nil:
+		return Check{Name: "hub", Status: "fail", Detail: err.Error(),
+			Fix: "run the coord wrapper's list --json by hand and check bd/dolt"}
 	}
+	return Check{Name: "hub", Status: "ok", Detail: fmt.Sprintf("coord list --json answered (%d issues)", len(tasks))}
 }
 
 var doctorCmd = &cobra.Command{

@@ -238,19 +238,25 @@ func ReleaseDryRun(c *hub.Client, r Ref) (hub.Task, error) {
 
 // Release ends the caller's own claim; anyone else's is refused.
 func Release(c *hub.Client, r Ref, reason string) error {
+	_, err := ReleaseTask(c, r, reason)
+	return err
+}
+
+// ReleaseTask is Release that also returns the released registry task.
+func ReleaseTask(c *hub.Client, r Ref, reason string) (hub.Task, error) {
 	t, err := requireOwnedClaim(c, r, "nothing to release (never registered)")
 	if err != nil {
-		return err
+		return hub.Task{}, err
 	}
 	if err := c.Reopen(t.ID, Holder(t)); errors.Is(err, hub.ErrNotHolder) {
-		return cliutil.NotYours("resource:%s: not yours — lease lost before release (%v)", r.Key, err)
+		return hub.Task{}, cliutil.NotYours("resource:%s: not yours — lease lost before release (%v)", r.Key, err)
 	} else if err != nil {
-		return cliutil.WithReason(cliutil.Internal(
+		return hub.Task{}, cliutil.WithReason(cliutil.Internal(
 			"resource:%s: release did not take effect; the lease may still be held (%v)", r.Key, err),
 			"hub-failure")
 	}
 	c.Note(t.ID, fmt.Sprintf("released by %s%s", hub.Actor(), noteSuffix(reason)))
-	return nil
+	return t, nil
 }
 
 // HeartbeatDryRun verifies that r is registered and actively held by the caller
@@ -270,7 +276,7 @@ func HeartbeatDryRun(c *hub.Client, r Ref) (hub.Task, error) {
 
 // Heartbeat renews the caller's own lease.
 func Heartbeat(c *hub.Client, r Ref) (hub.Task, error) {
-	t, err := requireOwnedClaim(c, r, "never registered")
+	t, err := HeartbeatDryRun(c, r)
 	if err != nil {
 		return hub.Task{}, err
 	}
