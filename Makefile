@@ -2,14 +2,15 @@ BINARY := beads-lease
 VERSION := $(shell git describe --tags --always --dirty)
 LDFLAGS ?= -X github.com/andrew-bierman/beads-lease/internal/cmd.version=$(VERSION)
 
-.PHONY: build install test vet cross clean
+.PHONY: build install-dev test vet cross clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) .
 
-install: build
-	ln -sf "$(CURDIR)/$(BINARY)" "$(HOME)/.local/bin/$(BINARY)"
-	@echo "linked: ~/.local/bin/$(BINARY)"
+# A development build never takes the installed release's name.
+install-dev: build
+	ln -sf "$(CURDIR)/$(BINARY)" "$(HOME)/.local/bin/$(BINARY)-dev"
+	@echo "linked: ~/.local/bin/$(BINARY)-dev"
 
 test:
 	go test ./...
