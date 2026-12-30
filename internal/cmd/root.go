@@ -80,18 +80,7 @@ func Execute(args []string) int {
 	if invokedAs == "" || invokedAs == "main" {
 		invokedAs = cfg.Name
 	}
-	if cfg.LegacySurface && len(args) > 0 {
-		switch args[0] {
-		case "--status":
-			args[0] = "status"
-		case "--release":
-			args[0] = "release"
-		default:
-			if !strings.HasPrefix(args[0], "-") && !isKnown(args[0]) {
-				args = append([]string{"acquire"}, args...)
-			}
-		}
-	}
+	args = translateLegacyArgs(cfg.LegacySurface, args)
 	root := NewRootCmd(cfg, invokedAs)
 	resetCommandVars()
 	root.SetArgs(args) // cobra defaults to os.Args[1:], ignoring the translation above
@@ -113,6 +102,24 @@ func Execute(args []string) int {
 	return cliutil.ExitUsage
 }
 
+func translateLegacyArgs(legacy bool, args []string) []string {
+	if !legacy || len(args) == 0 {
+		return args
+	}
+	out := append([]string(nil), args...)
+	switch out[0] {
+	case "--status":
+		out[0] = "status"
+	case "--release":
+		out[0] = "release"
+	default:
+		if !strings.HasPrefix(out[0], "-") && !isKnown(out[0]) {
+			out = append([]string{"acquire"}, out...)
+		}
+	}
+	return out
+}
+
 func resetCommandVars() {
 	jsonOut = false
 	acquireResource = ""
@@ -125,6 +132,16 @@ func resetCommandVars() {
 	releaseDryRun = false
 	hbResource = ""
 	hbDryRun = false
+	runResource = ""
+	runTTL = ""
+	runWait = "0s"
+	runNote = ""
+	runPriority = false
+	statusFull = false
+	statusResource = ""
+	filterHeld = false
+	filterFree = false
+	filterMine = false
 	cfgGlobal = false
 	cfgProject = false
 }

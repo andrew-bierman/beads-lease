@@ -150,10 +150,13 @@ func Fail(env *Envelope, jsonMode bool, e *E) int {
 	if jsonMode {
 		out, _ := json.MarshalIndent(env, "", "  ")
 		fmt.Println(string(out))
-	} else if e.Code == ExitContention || e.Code == ExitUsage {
-		fmt.Fprintln(os.Stderr, e.Msg)
 	} else {
-		fmt.Fprintf(os.Stderr, "beads-lease: %s\n", e.Msg)
+		cfg := config.Load()
+		if e.Code == cfg.ContentionExit || e.Code == ExitUsage {
+			fmt.Fprintln(os.Stderr, e.Msg)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", cfg.Name, e.Msg)
+		}
 	}
 	return e.Code
 }
