@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | GitHub Releases | `beads-lease-{linux,darwin}-{amd64,arm64}.tar.gz` + `SHA256SUMS` | Built by `make cross` inside `.github/workflows/release.yml`. |
 | Go Module Proxy | `go install github.com/andrew-bierman/beads-lease@latest` | Embeds tag version automatically via `runtime/debug.ReadBuildInfo()` (`internal/cmd/root.go`). |
-| Source Clone | `make install` | Builds `./beads-lease` with `git describe` ldflags and symlinks to `~/.local/bin/beads-lease`. |
+| Source Clone | `make install-dev` | Builds `./beads-lease` with `git describe` ldflags and symlinks it to `~/.local/bin/beads-lease-dev`, leaving an installed release alone. |
 
 ## Release Automation Pipeline
 

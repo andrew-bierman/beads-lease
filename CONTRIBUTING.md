@@ -15,7 +15,7 @@ Thank you for contributing to `beads-lease`. This repository is a small, zero-CG
 make build        # builds ./beads-lease with version ldflags
 make vet          # go vet ./...
 make test         # go test ./...
-make install      # symlinks ./beads-lease to ~/.local/bin/beads-lease
+make install-dev  # symlinks ./beads-lease to ~/.local/bin/beads-lease-dev
 ```
 
 Keep temporary files out of `/tmp` when running local experiments or heavy suites by pointing `TMPDIR` at a workspace cache directory (for example, `TMPDIR=~/.cache/beads-lease/tmp`).
