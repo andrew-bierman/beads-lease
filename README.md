@@ -14,8 +14,8 @@ Or build it:
 
 ```sh
 go install github.com/andrew-bierman/beads-lease@latest
-# or, from a clone (Go 1.27+; mise.toml included)
-make install
+# or, from a clone (Go 1.27+; mise.toml included), as beads-lease-dev
+make install-dev
 ```
 
 ## Try it
