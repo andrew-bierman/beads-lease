@@ -33,7 +33,7 @@ With `--json`, `acquire`, `release`, and `heartbeat` print a single JSON envelop
   - `heartbeat`: `holder`, optional `expiresAt` (RFC3339 timestamp when granted by `bd`), and optional `task` (hub task ID).
   - `release`: `holder`, optional `note` (when `--reason`/`-m` or a positional reason is passed), and optional `task` (`--dry-run`).
 - **Failure `error` object (`ok: false`):** `reason` (string), `exitCode` (integer), `message` (string), and optional `details` (`map[string]string`, omitted when empty).
-- `--dry-run` performs only read-only hub calls (`list --json`) and never creates, claims, notes, heartbeats, reopens, or syncs.
+- `--dry-run` performs only read-only hub calls (`list --json`) and never creates, claims, reclaims, notes, heartbeats, reopens, or syncs. `acquire --dry-run` reports a foreign claim as `already-claimed` only while its lease is within the reclaim grace window; a lease expired longer ago is previewed as acquirable because a real acquire would run the scoped reclaim first.
 
 ### Examples
 

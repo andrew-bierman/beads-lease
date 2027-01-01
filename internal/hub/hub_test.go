@@ -135,6 +135,17 @@ func TestCoordFailureExtractsJSONStdoutError(t *testing.T) {
 	})
 }
 
+func TestReclaimContextScopedAndAnyReplica(t *testing.T) {
+	client, calls, _ := newDeadlineCoord(t, `echo '{"reclaimed":[],"count":0,"scoped":true}'`)
+	if err := client.ReclaimContext(context.Background(), "bl-1", 10*time.Minute); err != nil {
+		t.Fatalf("ReclaimContext error = %v", err)
+	}
+	want := "reclaim --id bl-1 --older-than 10m0s --any-replica --json"
+	if got := calls(); got != want {
+		t.Errorf("calls = %q, want %q", got, want)
+	}
+}
+
 func TestReopenConditionalGuard(t *testing.T) {
 	t.Run("success sends if-assignee", func(t *testing.T) {
 		client, calls, _ := newDeadlineCoord(t, `exit 0`)

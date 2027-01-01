@@ -4,7 +4,7 @@
 
 Leases for shared resources when several agents or machines might grab the same thing at once: a deploy slot, a quiet CPU window for benchmarks, a GPU. One Go binary, same CLI on macOS and Linux.
 
-Claims live in [Beads](https://github.com/gastownhall/beads) on your coordination hub, which handles atomic acquire, expiry, heartbeat, and reclaim. beads-lease keeps no state of its own. On Linux, [leasehold](https://github.com/chalkworth/leasehold) can sit underneath for queueing and capacity limits; on macOS the claims are the whole system.
+Claims live in [Beads](https://github.com/gastownhall/beads) on your coordination hub, which handles atomic acquire, heartbeat, and lease expiry. Expiry alone does not free a claim: after a reclaim grace window, `beads-lease acquire` runs a scoped `bd reclaim` for that task and claims it. The hub does not run a background reaper, so a supervisor may also run `bd reclaim --older-than <window>` on a timer to revert stale claims proactively. beads-lease keeps no state of its own. On Linux, [leasehold](https://github.com/chalkworth/leasehold) can sit underneath for queueing and capacity limits; on macOS the claims are the whole system.
 
 ## Install
 
@@ -67,6 +67,8 @@ beads-lease config show [--json|--global|--project]
 - Resource IDs use `resource:<name>` and map to hub tasks titled `Resource lease: <name>`.
 - A positive `--wait` sets one deadline across lookup, registration, polling every 5s, sync about every 30s, the claim, and best-effort follow-up calls. Omitting `--wait` or setting it to `0` makes one immediate attempt without an acquisition deadline. With `acquire --dry-run`, `--wait` is validated and one read-only lookup runs without a deadline.
 - `run` heartbeats while the command runs and retries a failed heartbeat until the lease expires. It stops the command if the lease expires unrenewed or the hub reports it lost, and propagates the command's exit code. It exits `130` when the command dies from `SIGINT`/`SIGTERM` or is interrupted before it starts, and `128+N` when another signal N kills the command.
+- A held task stays busy during a reclaim grace window: twice the lease TTL observed between `heartbeat_at` and `lease_expires_at` on the task, or `10m` (twice Beads' default 5m TTL) when `heartbeat_at` is absent. Once the lease expired strictly longer ago than that window, `acquire` (including `run`'s acquire) runs `bd reclaim --id <task> --older-than <grace> --any-replica --json` and then retries its conditional claim. `bd` re-checks expiry atomically, so a concurrent heartbeat is not clobbered and a competing claim still wins safely. `status` and `list` keep showing the task as held until a reclaim writes.
+- `acquire --dry-run` uses only read-only lookups. It reports a foreign claim inside the grace window as contention; one past the window is previewed as acquirable because a real acquire would scope-reclaim it first.
 - `release` clears the claim in one write conditional on the holder (`bd update --if-assignee`, present in Beads 1.3.4), so it never erases a claim another actor took in the meantime.
 - `-t`/`--ttl` records an advisory hold duration in the task note. `bd` controls the real lease expiry, which `status` and `list` display.
 

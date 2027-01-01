@@ -37,7 +37,9 @@ func (r Ref) Title() string { return TitlePrefix + r.Key }
 // Holder returns the task's current holder ("" when free).
 func Holder(t hub.Task) string { return t.Holder() }
 
-// Held reports a live claim: assigned AND in_progress.
+// Held reports an assigned, in_progress claim. A claim whose lease expiry has
+// passed still reports Held until a reaper reverts it; use ExpiredAt to check
+// liveness and ReclaimableAt for the grace window before takeover.
 func Held(t hub.Task) bool { return Holder(t) != "" && t.Status == "in_progress" }
 
 // Expired reports whether t carries a parsed lease expiry at or before now.
@@ -47,6 +49,34 @@ func Expired(t hub.Task) bool { return ExpiredAt(t, time.Now()) }
 func ExpiredAt(t hub.Task, now time.Time) bool {
 	e := t.LeaseExpires()
 	return e != nil && !now.Before(*e)
+}
+
+// defaultReclaimGrace is twice bd's default 5m lease TTL, matching
+// `bd reclaim`'s own default --older-than window.
+const defaultReclaimGrace = 10 * time.Minute
+
+// reclaimGrace returns the pause window past lease expiry before another actor
+// may reclaim the task: twice the lease TTL observed on the task, falling back
+// to twice bd's default TTL when heartbeat_at is unavailable.
+func reclaimGrace(t hub.Task) time.Duration {
+	expires, heartbeat := t.LeaseExpires(), t.HeartbeatAt()
+	if expires != nil && heartbeat != nil {
+		if ttl := expires.Sub(*heartbeat); ttl > 0 {
+			return 2 * ttl
+		}
+	}
+	return defaultReclaimGrace
+}
+
+// Reclaimable reports whether t's lease expired longer ago than the reclaim
+// grace window, so acquire may run a scoped bd reclaim and retry the claim.
+func Reclaimable(t hub.Task) bool { return ReclaimableAt(t, time.Now()) }
+
+// ReclaimableAt reports whether t's lease expired strictly longer ago than
+// its reclaim grace window.
+func ReclaimableAt(t hub.Task, now time.Time) bool {
+	e := t.LeaseExpires()
+	return e != nil && now.Sub(*e) > reclaimGrace(t)
 }
 
 const closedRegistryTask = "%s: registry task %s is closed"
@@ -120,7 +150,16 @@ func acquire(ctx context.Context, c *hub.Client, r Ref, ttl time.Duration, note 
 		if fresh {
 			fmt.Fprintf(os.Stderr, "registered %s (task %s)\n", r.ID(), t.ID)
 		}
-		if !Held(t) || Holder(t) == actor || Expired(t) {
+		// A lapsed lease is not ours to take until it is older than the grace
+		// window. Then bd reclaim scopes the revert to this task and re-checks
+		// expiry atomically, so a concurrent heartbeat is never clobbered.
+		takeover := Held(t) && Reclaimable(t)
+		if takeover {
+			if err := c.ReclaimContext(ctx, t.ID, reclaimGrace(t)); err != nil {
+				return hub.Task{}, acquisitionHubFailure(r, err)
+			}
+		}
+		if !Held(t) || Holder(t) == actor || takeover {
 			claimed, err := claimResolved(ctx, c, r, t, ttl, actor, note)
 			var refused *cliutil.E
 			if err == nil || !errors.As(err, &refused) || refused.Reason != "already-claimed" {
@@ -219,9 +258,10 @@ func AcquireDryRun(c *hub.Client, r Ref) (hub.Task, bool, error) {
 	if found && t.Status == "closed" {
 		return hub.Task{}, true, cliutil.Contention(closedRegistryTask, r.ID(), t.ID)
 	}
-	// An expired lease still refuses: native bd only frees it through `bd reclaim`,
-	// so a read-only check must not promise success.
-	if found && Held(t) && Holder(t) != actor {
+	// A lease still inside the reclaim grace window refuses. One past it would
+	// be scoped-reclaimed by Acquire before claiming, so the read-only preview
+	// reports it as acquirable without performing the reclaim.
+	if found && Held(t) && Holder(t) != actor && !Reclaimable(t) {
 		return hub.Task{}, true, busyClaim(r, t)
 	}
 	return t, found, nil
