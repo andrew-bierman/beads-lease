@@ -19,6 +19,7 @@ CLI invocation (main.go -> internal/cmd.Execute)
   │     ├─ FindByTitleContext   (list --all --limit 0 --json, ambiguity + ID validation)
   │     ├─ RegisterContext      (qualified shared-hub probe + deterministic SHA-256 task ID)
   │     ├─ ClaimContext         (update <id> --claim --json, bounded WaitDelay pipe)
+  │     ├─ ReclaimContext       (reclaim --id <id> --older-than <grace> --any-replica --json)
   │     ├─ HeartbeatContext     (heartbeat <id>)
   │     ├─ Reopen               (update <id> --status open --assignee "" --if-assignee <holder>)
   │     └─ Show / Note / Sync
@@ -33,7 +34,7 @@ CLI invocation (main.go -> internal/cmd.Execute)
 | --- | --- |
 | `main.go` | Process entrypoint; forwards `os.Args[1:]` to `cmd.Execute` and exits with its code. |
 | `internal/cmd/` | Cobra CLI surface (`root.go`, `acquire.go`, `release.go`, `heartbeat.go`, `statuslist.go`, `run.go`, `doctor.go`, `config.go`), legacy `lease` argument translation (`--status`, `--release`, bare positional claims), process-group helpers (`process_unix.go`, `process_other.go`), and `apiVersion` (`1`). |
-| `internal/lease/` | Stateless domain logic over hub tasks (`lease.go`): resource reference normalization (`Ref`), active-claim predicate (`Held`), wait-deadline acquisition loop (`AcquireUntil`), read-only previews (`AcquireDryRun`, `HeartbeatDryRun`, `ReleaseDryRun`), guarded `Release`, `Heartbeat`, `Lookup`, and sorted `Rows`. |
+| `internal/lease/` | Stateless domain logic over hub tasks (`lease.go`): resource reference normalization (`Ref`), held/expired/reclaimable predicates (`Held`, `ExpiredAt`, `ReclaimableAt`), wait-deadline acquisition loop (`AcquireUntil`, including scoped reclaim past the grace window), read-only previews (`AcquireDryRun`, `HeartbeatDryRun`, `ReleaseDryRun`), guarded `Release`, `Heartbeat`, `Lookup`, and sorted `Rows`. |
 | `internal/hub/` | Subprocess transport to the coordination hub wrapper `bin/coord` (`hub.go`) and qualified shared-hub first registration (`registration.go`). Parses `bd` JSON shapes, enforces `context.Context` deadlines, and classifies refusal vs hub failure (`ClaimRefused`, `ErrNotHolder`, `DeadlineError`). |
 | `internal/config/` | Layered configuration resolution (`config.go`) and Unix file ownership/permission checks (`owner_unix.go`, `owner_other.go`). Enforces the trust boundary between user-level config and project-level `.beads-lease/config.json`. |
 | `internal/cliutil/` | Stable exit-code constants (`ExitOK=0`, `ExitInternal=1`, `ExitContention=2`, `ExitUsage=64`, `ExitInterrupt=130`), structured `*cliutil.E` errors, the versioned `--json` `Envelope`, `LeaseRow`, `ConfigInfo`, TTL parsing (`ParseTTL`), and human relative time formatting. |
@@ -55,8 +56,9 @@ When `lease.Resolve` does not find an existing task via `FindByTitleContext`, `C
 
 The task ID is computed deterministically by `registryID(prefix, title)`: `<prefix>-lease-<first 16 bytes of SHA-256(unicode.SimpleFold-canonicalized title)>`. Concurrent first registrations across hosts therefore target the same primary key instead of minting duplicate tasks. After `coord create`, `RegisterContext` always confirms persistence with `FindByTitleContext` and verifies the returned ID matches the deterministic ID.
 
-### 3. Atomic Acquire, Conditional Release, and Unconfirmed Writes
+### 3. Atomic Acquire, Scoped Reclaim, Conditional Release, and Unconfirmed Writes
 - **Acquire (`ClaimContext`)**: runs `coord update <id> --claim --json` with `BEADS_ACTOR` pinned to `config.Load().Actor()`. When a `--wait` deadline is active, `runContext` attaches a direct `os.Pipe()` for stderr and bounds `cmd.WaitDelay` to `maxOutputDrain` (`25ms`) so descendant processes inheriting pipes cannot stall deadline detection. If the deadline expires after `cmd.Start()`, `claimResolved` returns `error.reason = "claim-unconfirmed"` (exit `1`) so callers (including `run`) never proceed on an uncertain claim.
+- **Reclaim grace (`ReclaimContext`)**: `Held` keeps treating an assigned `in_progress` task as held after its `lease_expires_at` passes. `ReclaimableAt` waits until the expiry is strictly older than twice the TTL observed between `heartbeat_at` and `lease_expires_at` (or `10m`, twice bd's default 5m TTL, when `heartbeat_at` is absent). Only then does `acquire` call `coord reclaim --id <id> --older-than <grace> --any-replica --json` before retrying the claim. The per-task scope plus `--any-replica` avoids sweeping other foreign leases, and bd re-checks expiry atomically inside the reclaim transaction so a concurrent heartbeat rescues the lease. No background reaper is required for takeover, though `status`/`list` keep showing a lapsed task as held until a reclaim writes.
 - **Polling & Sync (`acquire`)**: under `--wait > 0`, `acquire` polls every `5s` (`waitForAcquirePoll`) and triggers `c.SyncContext(ctx)` before every 6th poll (~30s) to pull remote releases in legacy clone workflows.
 - **Conditional Release (`Reopen`)**: calls `coord update <id> --status open --assignee "" --if-assignee <holder> --json`. If another actor reclaimed the task between lookup and write, `bd` exits with `guardMismatchExit` (`13`), mapped to `hub.ErrNotHolder` (`not-claim-holder`, exit `2`), preventing an accidental release of another actor's lease.
 

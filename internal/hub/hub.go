@@ -326,6 +326,15 @@ func (c *Client) ClaimContext(ctx context.Context, id string) error {
 	return err
 }
 
+// ReclaimContext runs bd's reaper for one task, reverting its claim only when
+// the lease expired at least olderThan ago. The per-task scope and
+// --any-replica let a waiting actor recover a dead holder's lease without
+// sweeping other foreign leases; bd re-checks expiry atomically before writing.
+func (c *Client) ReclaimContext(ctx context.Context, id string, olderThan time.Duration) error {
+	_, _, err := c.runContext(ctx, "reclaim", "reclaim", "--id", id, "--older-than", olderThan.String(), "--any-replica", "--json")
+	return err
+}
+
 // Note appends a provenance line (best effort; never fails a command).
 func (c *Client) Note(id, text string) {
 	_ = c.NoteContext(context.Background(), id, text)
